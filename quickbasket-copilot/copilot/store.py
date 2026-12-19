@@ -12,7 +12,27 @@ from copilot.config import store_today
 from copilot.safety import mask_pii
 
 _ORDER_ID_PATTERN = re.compile(r"^#?qb[\s-]?(\d{4})$", re.IGNORECASE)
+_REASON_SEP_PATTERN = re.compile(r"[\s-]+")
 _MAX_PRODUCT_RESULTS = 5
+_ALLOWED_REFUND_REASONS: frozenset[str] = frozenset(
+    {"damaged", "wrong_item", "missing", "expired", "not_working", "changed_mind"}
+)
+_CATEGORY_ALLOWED_REASONS: dict[str, frozenset[str]] = {
+    "fresh": frozenset({"damaged", "wrong_item", "missing", "expired"}),
+    "grocery": frozenset({"damaged", "wrong_item", "missing", "expired", "changed_mind"}),
+    "household": frozenset({"damaged", "wrong_item", "missing", "changed_mind"}),
+    "electronics": frozenset({"damaged", "wrong_item", "missing", "not_working"}),
+}
+
+
+def _normalize_reason(reason: str) -> str | None:
+    """Normalize a refund reason string (case, spaces, dashes) or return None if invalid."""
+    if not isinstance(reason, str):
+        return None
+    normalized = _REASON_SEP_PATTERN.sub("_", reason.strip().lower())
+    if normalized not in _ALLOWED_REFUND_REASONS:
+        return None
+    return normalized
 
 
 def normalize_order_id(text: str) -> str | None:
@@ -133,3 +153,122 @@ class Store:
                 if len(matches) >= _MAX_PRODUCT_RESULTS:
                     break
         return matches
+
+    def check_refund(self, order_id: str, sku: str, reason: str) -> dict[str, Any]:
+        """Check all refund rules (R7-R13) and return eligibility, amount, and message."""
+        normalized_id = normalize_order_id(order_id)
+        if normalized_id is None or normalized_id not in self._orders_by_id:
+            return {"eligible": False, "amount": 0, "message": "Order not found."}
+
+        raw_order = self._orders_by_id[normalized_id]
+        status = str(raw_order["status"])
+        delivered_on = raw_order.get("delivered_on")
+        if status != "delivered" or not delivered_on:
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": f"Order {normalized_id} is {status}; only delivered orders can be refunded.",
+            }
+
+        if not isinstance(sku, str) or not sku.strip():
+            return {"eligible": False, "amount": 0, "message": "Item SKU is required."}
+
+        canonical_sku = sku.strip().upper()
+        matched_item: dict[str, Any] | None = None
+        for item in raw_order["items"]:
+            if str(item["sku"]).upper() == canonical_sku:
+                matched_item = item
+                break
+        if matched_item is None:
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": f"Item {canonical_sku} is not in order {normalized_id}.",
+            }
+
+        normalized_reason = _normalize_reason(reason)
+        if normalized_reason is None:
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": f"Refund reason '{reason}' is not allowed.",
+            }
+
+        product = self._products_by_sku.get(canonical_sku, {})
+        category = str(product.get("category", "")).lower()
+        allowed_for_category = _CATEGORY_ALLOWED_REASONS.get(category, frozenset())
+        if normalized_reason not in allowed_for_category:
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": (
+                    f"Reason '{normalized_reason}' is not allowed for {category} items."
+                ),
+            }
+
+        delivered_date = date.fromisoformat(str(delivered_on))
+        days_since_delivery = (self._today - delivered_date).days
+        if days_since_delivery < 0:
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": f"Order {normalized_id} delivery date is in the future.",
+            }
+
+        max_days = 1 if category == "fresh" else 7
+        if days_since_delivery > max_days:
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": (
+                    f"Refund window expired ({days_since_delivery} days since delivery; "
+                    f"limit is {max_days} day(s) for {category})."
+                ),
+            }
+
+        if (normalized_id, canonical_sku) in self._refunded_keys:
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": (
+                    f"Item {canonical_sku} in order {normalized_id} has already been refunded."
+                ),
+            }
+
+        amount = int(matched_item["qty"]) * int(matched_item["price"])
+        return {
+            "eligible": True,
+            "amount": amount,
+            "message": (
+                f"Eligible for a refund of Rs {amount} for {canonical_sku} in {normalized_id}."
+            ),
+        }
+
+    def issue_refund(self, order_id: str, sku: str, reason: str) -> dict[str, Any]:
+        """Re-check all refund rules and record an approved refund with a sequential ID."""
+        check = self.check_refund(order_id, sku, reason)
+        if not check["eligible"]:
+            return {"ok": False, "error": str(check["message"])}
+
+        normalized_id = normalize_order_id(order_id)
+        canonical_sku = sku.strip().upper()
+        normalized_reason = _normalize_reason(reason)
+        assert normalized_id is not None and normalized_reason is not None
+
+        refund_id = f"RF-{len(self._refunds) + 1:04d}"
+        amount = int(check["amount"])
+        self._refunds.append(
+            {
+                "refund_id": refund_id,
+                "order_id": normalized_id,
+                "sku": canonical_sku,
+                "reason": normalized_reason,
+                "amount": amount,
+            }
+        )
+        self._refunded_keys.add((normalized_id, canonical_sku))
+        return {"ok": True, "refund_id": refund_id, "amount": amount}
+
+    def list_refunds(self) -> list[dict[str, Any]]:
+        """Return copies of all refunds recorded in this store."""
+        return [dict(refund) for refund in self._refunds]
