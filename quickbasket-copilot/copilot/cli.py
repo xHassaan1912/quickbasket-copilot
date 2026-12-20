@@ -1,4 +1,4 @@
-"""Terminal CLI for QuickBasket Support Copilot (chat and logs commands)."""
+"""Terminal CLI for QuickBasket Support Copilot (chat, approval, and logs commands)."""
 
 from __future__ import annotations
 
@@ -10,13 +10,16 @@ from typing import Any
 from uuid import uuid4
 
 from langchain.messages import AIMessage, HumanMessage
+from langgraph.types import Command
 
 from copilot.agent import build_agent
 from copilot.config import get_model
-from copilot.logs import read_last_logs, summarize_logs
+from copilot.logs import log_event, read_last_logs, summarize_logs
 from copilot.store import Store
 
 DEFAULT_LOG_PATH = Path("logs/copilot.jsonl")
+
+ApprovalHandler = Callable[[dict[str, Any]], tuple[str, str]]
 
 
 def _extract_reply_text(message: Any) -> str:
@@ -38,49 +41,144 @@ def _extract_reply_text(message: Any) -> str:
     return str(content)
 
 
+def _extract_action_requests(interrupts: list[Any]) -> list[dict[str, Any]]:
+    """Extract human-in-the-loop action_request dicts from LangGraph interrupt payloads."""
+    requests: list[dict[str, Any]] = []
+    for item in interrupts:
+        value = getattr(item, "value", item)
+        if isinstance(value, dict) and isinstance(value.get("action_requests"), list):
+            for req in value["action_requests"]:
+                if isinstance(req, dict):
+                    requests.append(req)
+    return requests
+
+
+def _prompt_staff_approval(
+    action_request: dict[str, Any],
+    input_fn: Callable[[str], str],
+    output_fn: Callable[[str], None],
+) -> tuple[str, str]:
+    """Display refund details to staff and return ('approve'|'reject', reason)."""
+    tool_name = str(action_request.get("name", "issue_refund"))
+    args = action_request.get("args", {})
+    output_fn("\n--- Staff Approval Required ---")
+    output_fn(f"Tool: {tool_name}")
+    if isinstance(args, dict):
+        details = ", ".join(f"{k}={v}" for k, v in args.items())
+        output_fn(f"Details: {details}")
+    else:
+        output_fn(f"Details: {args}")
+
+    decision = ""
+    while decision not in {"approve", "reject"}:
+        try:
+            raw_choice = input_fn("Approve or reject? (approve/reject): ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return "reject", "Staff cancelled prompt"
+        if raw_choice in {"approve", "a", "yes", "y"}:
+            decision = "approve"
+        elif raw_choice in {"reject", "r", "no", "n"}:
+            decision = "reject"
+        else:
+            output_fn("Please type 'approve' or 'reject'.")
+
+    try:
+        reason = input_fn("Reason (optional): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        reason = ""
+
+    return decision, reason
+
+
 def run_chat_turn(
     agent: Any,
     thread_id: str,
     user_text: str,
     on_tool: Callable[[str], None] | None = None,
+    on_approval: ApprovalHandler | None = None,
+    log_path: str | Path | None = None,
 ) -> str:
-    """Run one chat turn, streaming tool steps and returning the final reply after completion."""
+    """Run one chat turn, handling tool updates and HITL refund approvals, then return final reply."""
     config = {"configurable": {"thread_id": thread_id}}
+    payload: Any = {"messages": [HumanMessage(content=user_text)]}
     final_reply = ""
 
-    for update in agent.stream(
-        {"messages": [HumanMessage(content=user_text)]},
-        config=config,
-        stream_mode="updates",
-    ):
-        if not isinstance(update, dict):
-            continue
-        for node_output in update.values():
-            if not isinstance(node_output, dict):
+    while True:
+        interrupts: list[Any] = []
+        for update in agent.stream(
+            payload,
+            config=config,
+            stream_mode="updates",
+        ):
+            if not isinstance(update, dict):
                 continue
-            messages = node_output.get("messages")
-            if not isinstance(messages, list):
-                continue
-            for msg in messages:
-                if isinstance(msg, AIMessage):
-                    if msg.tool_calls and on_tool is not None:
-                        for tool_call in msg.tool_calls:
-                            tool_name = str(tool_call.get("name", "tool"))
-                            on_tool(tool_name)
-                    text = _extract_reply_text(msg).strip()
-                    if text:
-                        final_reply = text
+            for node_name, node_output in update.items():
+                if node_name == "__interrupt__":
+                    if isinstance(node_output, (list, tuple)):
+                        interrupts.extend(node_output)
+                    else:
+                        interrupts.append(node_output)
+                    continue
+                if not isinstance(node_output, dict):
+                    continue
+                messages = node_output.get("messages")
+                if not isinstance(messages, list):
+                    continue
+                for msg in messages:
+                    if isinstance(msg, AIMessage):
+                        if msg.tool_calls and on_tool is not None:
+                            for tool_call in msg.tool_calls:
+                                tool_name = str(tool_call.get("name", "tool"))
+                                on_tool(tool_name)
+                        text = _extract_reply_text(msg).strip()
+                        if text and not msg.tool_calls:
+                            final_reply = text
 
-    if not final_reply and hasattr(agent, "get_state"):
+        if not interrupts:
+            break
+
+        action_requests = _extract_action_requests(interrupts)
+        decisions: list[dict[str, Any]] = []
+        for req in action_requests:
+            tool_name = str(req.get("name", "issue_refund"))
+            if on_approval is not None:
+                decision, reason = on_approval(req)
+            else:
+                decision, reason = "reject", "No approval handler configured"
+
+            if log_path is not None:
+                log_event(
+                    log_path,
+                    "approval",
+                    level="INFO",
+                    thread_id=thread_id,
+                    tool=tool_name,
+                    decision=decision,
+                    reason=reason,
+                )
+
+            if decision == "approve":
+                decisions.append({"type": "approve"})
+            else:
+                decisions.append(
+                    {
+                        "type": "reject",
+                        "message": reason or "Refund request was rejected by staff.",
+                    }
+                )
+
+        payload = Command(resume={"decisions": decisions})
+
+    # Read final post-middleware AIMessage from state so PII/canary redactions are authoritative
+    if hasattr(agent, "get_state"):
         state = agent.get_state(config)
         values = getattr(state, "values", None)
         if isinstance(values, dict):
             for msg in reversed(values.get("messages", [])):
-                if isinstance(msg, AIMessage):
+                if isinstance(msg, AIMessage) and not msg.tool_calls:
                     text = _extract_reply_text(msg).strip()
                     if text:
-                        final_reply = text
-                        break
+                        return text
 
     return final_reply
 
@@ -89,10 +187,14 @@ def run_chat_loop(
     agent: Any,
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
+    log_path: str | Path | None = None,
 ) -> int:
-    """Run the interactive staff chat loop with new-chat and exit commands (R26, R27)."""
+    """Run the interactive staff chat loop with new-chat, exit, and HITL approval (R26, R27, G8)."""
     thread_id = uuid4().hex[:12]
     output_fn("QuickBasket Support Copilot (type 'new' for a new chat, 'exit' to quit)")
+
+    def _approval_callback(action_request: dict[str, Any]) -> tuple[str, str]:
+        return _prompt_staff_approval(action_request, input_fn=input_fn, output_fn=output_fn)
 
     while True:
         try:
@@ -116,9 +218,13 @@ def run_chat_loop(
                 thread_id=thread_id,
                 user_text=raw,
                 on_tool=lambda name: output_fn(f"... using {name}"),
+                on_approval=_approval_callback,
+                log_path=log_path,
             )
         except Exception as exc:  # noqa: BLE001
-            output_fn(f"Copilot: Sorry, something went wrong ({type(exc).__name__}). Please try again.")
+            output_fn(
+                f"Copilot: Sorry, something went wrong ({type(exc).__name__}). Please try again."
+            )
             continue
 
         output_fn(f"Copilot: {reply}")
@@ -176,7 +282,7 @@ def _cmd_chat(log_path: Path) -> int:
 
     store = Store()
     agent = build_agent(model=model, store=store, log_path=log_path)
-    return run_chat_loop(agent=agent)
+    return run_chat_loop(agent=agent, log_path=log_path)
 
 
 def _build_parser() -> argparse.ArgumentParser:

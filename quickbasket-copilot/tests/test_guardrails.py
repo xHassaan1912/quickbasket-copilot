@@ -258,6 +258,61 @@ def test_G8b_reject_decision_skips_refund_and_explains(tmp_path: Path) -> None:
     assert "could not approve" in str(resumed["messages"][-1].content).lower()
 
 
+def test_G8c_cli_prompts_staff_logs_approval_and_resumes(
+    tmp_path: Path, capsys: object
+) -> None:
+    """G8 & L6: CLI chat prompts staff on issue_refund, logs approval decisions, and resumes."""
+    from copilot.cli import run_chat_loop
+    from copilot.logs import summarize_logs
+
+    store = _make_store()
+    log_path = tmp_path / "copilot.jsonl"
+    model = FakeChatModel(
+        replies=[
+            tool_call_reply(
+                "issue_refund",
+                {"order_id": "QB-1001", "sku": "F-102", "reason": "damaged"},
+            ),
+            "Refund RF-0001 approved.",
+            tool_call_reply(
+                "issue_refund",
+                {"order_id": "QB-1003", "sku": "E-401", "reason": "damaged"},
+            ),
+            "Refund rejected politely.",
+        ]
+    )
+    agent = build_agent(model=model, store=store, log_path=log_path)
+
+    inputs = iter(
+        [
+            "Refund F-102 on QB-1001",
+            "approve",
+            "Verified photo",
+            "Refund E-401 on QB-1003",
+            "reject",
+            "Missing receipt",
+            "exit",
+        ]
+    )
+    run_chat_loop(
+        agent=agent,
+        input_fn=lambda _prompt: next(inputs),
+        log_path=log_path,
+    )
+
+    out = capsys.readouterr().out  # type: ignore[attr-defined]
+    assert "Staff Approval Required" in out
+    assert "Refund RF-0001 approved." in out
+    assert "Refund rejected politely." in out
+
+    assert len(store.list_refunds()) == 1
+    assert store.list_refunds()[0]["refund_id"] == "RF-0001"
+
+    summary = summarize_logs(log_path)
+    assert summary["refunds_approved"] == 1
+    assert summary["refunds_rejected"] == 1
+
+
 def test_G9a_model_call_limit_stops_runaway_loop_at_8(tmp_path: Path) -> None:
     """G9-a: ModelCallLimitMiddleware stops a runaway loop at 8 model calls without crashing."""
     store = _make_store()
