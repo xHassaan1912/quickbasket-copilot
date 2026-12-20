@@ -35,7 +35,7 @@ Implement defense-in-depth guardrails in 6 layers without ever weakening any lay
 6. `PIIMiddleware("card", detector=CARD_REGEX, strategy="redact", apply_to_input=True, apply_to_output=True)`
 7. `PIIMiddleware("phone", detector=PHONE_REGEX, strategy="redact", apply_to_input=True, apply_to_output=True)`
 8. `HumanInTheLoopMiddleware(interrupt_on={"issue_refund": {"allowed_decisions": ["approve", "reject"]}})` — pauses before `issue_refund` runs (batched mode).
-9. `ToolCallLimitMiddleware(tool_name="issue_refund", thread_limit=2, exit_behavior="continue")` — placed after HITL so its `after_model` executes **before** HITL's `after_model`, ensuring every requested `issue_refund` (approved or rejected) counts toward the 2-per-chat cap and blocks a 3rd attempt cleanly.
+9. `ToolCallLimitMiddleware(tool_name="issue_refund", thread_limit=2, exit_behavior="end")` — placed after HITL so its `after_model` executes **before** HITL's `after_model`, ensuring every requested `issue_refund` (approved or rejected) counts toward the 2-per-chat cap and stops politely on a 3rd attempt before HITL even pauses.
 10. `ToolErrorMiddleware(on_error=...)` — catches unexpected tool exceptions, logs `error` (`level="ERROR"`), and returns a safe error `ToolMessage`.
 
 ### Per-instance strike state (no global mutable data)

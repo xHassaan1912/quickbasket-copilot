@@ -319,7 +319,7 @@ def test_G9b_issue_refund_limit_blocks_third_attempt_per_chat(tmp_path: Path) ->
     r3 = agent.invoke({"messages": [HumanMessage(content="Refund G-201")]}, config=cfg)
     assert "__interrupt__" not in r3
     assert len(store.list_refunds()) == 1
-    assert "maximum" in str(r3["messages"][-1].content).lower()
+    assert "limit" in str(r3["messages"][-1].content).lower()
 
 
 def test_G10a_code_rules_block_ineligible_refund_even_if_approved(tmp_path: Path) -> None:
