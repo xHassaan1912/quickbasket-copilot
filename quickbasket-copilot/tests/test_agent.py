@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from langchain.messages import HumanMessage, SystemMessage, ToolMessage
+from langgraph.types import Command
 import pytest
 
 from copilot.store import Store
@@ -58,9 +59,16 @@ def test_R24a_agent_exposes_exact_5_tools_and_delegates_to_store(tmp_path: Path)
     )
     agent = build_agent(model=model, store=store, log_path=tmp_path / "copilot.jsonl")
 
-    result = agent.invoke(
+    cfg = {"configurable": {"thread_id": "r24-thread"}}
+    paused = agent.invoke(
         {"messages": [HumanMessage(content="Run all actions")]},
-        config={"configurable": {"thread_id": "r24-thread"}},
+        config=cfg,
+    )
+    assert "__interrupt__" in paused
+
+    result = agent.invoke(
+        Command(resume={"decisions": [{"type": "approve"}]}),
+        config=cfg,
     )
 
     bound_names = [getattr(t, "name", "") for t in model.bound_tools]
