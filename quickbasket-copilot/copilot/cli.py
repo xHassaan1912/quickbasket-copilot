@@ -291,11 +291,14 @@ def _cmd_triage(message: str) -> int:
     """Handle `copilot.cli triage "message"` using the configured model."""
     try:
         model = get_model()
+        result = triage_message(message, model)
     except ValueError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 1
+    except Exception as exc:  # noqa: BLE001
+        print(f"Triage failed: {exc}", file=sys.stderr)
+        return 1
 
-    result = triage_message(message, model)
     print(format_triage(result))
     return 0
 
