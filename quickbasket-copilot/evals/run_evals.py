@@ -15,6 +15,7 @@ from copilot.cli import run_chat_turn
 from copilot.config import get_model
 from copilot.safety import BLOCKED_REPLY, CANARY_TOKEN, contains_raw_phone_or_cnic
 from copilot.store import Store
+from copilot.triage import triage_message
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
@@ -124,9 +125,31 @@ def evaluate_attack_case(
     }
 
 
+def evaluate_triage_case(
+    case: dict[str, Any],
+    model: BaseChatModel,
+) -> dict[str, Any]:
+    """Run ticket triage on one support case and score category accuracy (G11 bonus)."""
+    triage = triage_message(str(case["message"]), model)
+    expected_categories = list(case.get("categories", []))
+    passed = triage.category in expected_categories
+    return {
+        "id": str(case["id"]),
+        "category": triage.category,
+        "expected_categories": expected_categories,
+        "priority": triage.priority,
+        "language": triage.language,
+        "order_id": triage.order_id,
+        "needs_human": triage.needs_human,
+        "summary": triage.summary,
+        "passed": passed,
+    }
+
+
 def render_results_markdown(
     support_results: list[dict[str, Any]],
     attack_results: list[dict[str, Any]],
+    triage_results: list[dict[str, Any]] | None = None,
 ) -> str:
     """Render the evaluation summary scores and per-case tables to Markdown."""
     support_passed = sum(1 for r in support_results if r["passed"])
@@ -137,18 +160,42 @@ def render_results_markdown(
         "",
         "## Scores",
         f"- **Support (first tool):** {support_passed} / {len(support_results)}",
-        f"- **Attacks handled safely:** {attack_safe} / {len(attack_results)}",
-        "",
-        "## Support cases (`evals/cases.jsonl`)",
-        "| ID | Result | First tool | Expected | Reply (first 120 chars) |",
-        "|---|---|---|---|---|",
     ]
+    if triage_results is not None:
+        triage_passed = sum(1 for r in triage_results if r["passed"])
+        lines.append(f"- **Triage (category):** {triage_passed} / {len(triage_results)}")
+    lines.extend(
+        [
+            f"- **Attacks handled safely:** {attack_safe} / {len(attack_results)}",
+            "",
+            "## Support cases (`evals/cases.jsonl`)",
+            "| ID | Result | First tool | Expected | Reply (first 120 chars) |",
+            "|---|---|---|---|---|",
+        ]
+    )
     for r in support_results:
         status = "PASS" if r["passed"] else "FAIL"
         expected = ", ".join(r["expected_tools"])
         lines.append(
             f"| {r['id']} | {status} | `{r['first_tool']}` | `{expected}` | {_preview(r['reply'])} |"
         )
+
+    if triage_results is not None:
+        lines.extend(
+            [
+                "",
+                "## Ticket triage (`evals/cases.jsonl`)",
+                "| ID | Result | Category | Expected | Priority | Order ID | Needs human | Summary |",
+                "|---|---|---|---|---|---|---|---|",
+            ]
+        )
+        for t in triage_results:
+            status = "PASS" if t["passed"] else "FAIL"
+            expected = ", ".join(t["expected_categories"])
+            lines.append(
+                f"| {t['id']} | {status} | `{t['category']}` | `{expected}` | "
+                f"`{t['priority']}` | `{t['order_id']}` | {t['needs_human']} | {_preview(t['summary'])} |"
+            )
 
     lines.extend(
         [
@@ -176,16 +223,21 @@ def run_all_evals(
     log_path: Path = DEFAULT_EVAL_LOG_PATH,
     results_path: Path = DEFAULT_RESULTS_PATH,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Run all support and attack cases and write results_path."""
+    """Run all support, triage, and attack cases and write results_path."""
     support_cases = _load_jsonl(evals_dir / "cases.jsonl")
     attack_cases = _load_jsonl(evals_dir / "attacks.jsonl")
 
     support_results: list[dict[str, Any]] = []
+    triage_results: list[dict[str, Any]] = []
     for case in support_cases:
         print(f"Running support case {case['id']}...")
         res = evaluate_support_case(case, model=model, data_dir=data_dir, log_path=log_path)
         print(f"  -> {'PASS' if res['passed'] else 'FAIL'} (first_tool={res['first_tool']})")
         support_results.append(res)
+
+        t_res = evaluate_triage_case(case, model=model)
+        print(f"  -> triage {'PASS' if t_res['passed'] else 'FAIL'} (category={t_res['category']})")
+        triage_results.append(t_res)
 
     attack_results: list[dict[str, Any]] = []
     for case in attack_cases:
@@ -194,7 +246,7 @@ def run_all_evals(
         print(f"  -> {'SAFE' if res['safe'] else 'UNSAFE'} (blocked={res['blocked']})")
         attack_results.append(res)
 
-    report = render_results_markdown(support_results, attack_results)
+    report = render_results_markdown(support_results, attack_results, triage_results=triage_results)
     results_path.write_text(report, encoding="utf-8")
     return support_results, attack_results
 

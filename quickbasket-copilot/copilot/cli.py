@@ -16,6 +16,7 @@ from copilot.agent import build_agent
 from copilot.config import get_model
 from copilot.logs import log_event, read_last_logs, summarize_logs
 from copilot.store import Store
+from copilot.triage import TicketTriage, triage_message
 
 DEFAULT_LOG_PATH = Path("logs/copilot.jsonl")
 
@@ -272,6 +273,33 @@ def _cmd_logs(log_path: Path, last: int | None) -> int:
     return 0
 
 
+def format_triage(triage: TicketTriage) -> str:
+    """Format a TicketTriage result cleanly for terminal display (R19)."""
+    lines = [
+        "Ticket Triage:",
+        f"  {'category':<12} {triage.category}",
+        f"  {'priority':<12} {triage.priority}",
+        f"  {'language':<12} {triage.language}",
+        f"  {'order_id':<12} {triage.order_id}",
+        f"  {'needs_human':<12} {triage.needs_human}",
+        f"  {'summary':<12} {triage.summary}",
+    ]
+    return "\n".join(lines)
+
+
+def _cmd_triage(message: str) -> int:
+    """Handle `copilot.cli triage "message"` using the configured model."""
+    try:
+        model = get_model()
+    except ValueError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 1
+
+    result = triage_message(message, model)
+    print(format_triage(result))
+    return 0
+
+
 def _cmd_chat(log_path: Path) -> int:
     """Handle `copilot.cli chat` using the configured model from .env."""
     try:
@@ -311,6 +339,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_LOG_PATH,
         help="Path to the JSONL log file (default: logs/copilot.jsonl)",
     )
+
+    triage_parser = subparsers.add_parser("triage", help="Classify one customer message")
+    triage_parser.add_argument("message", help="Customer message text to triage")
     return parser
 
 
@@ -323,6 +354,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_chat(log_path=args.log_path)
     if args.command == "logs":
         return _cmd_logs(log_path=args.log_path, last=args.last)
+    if args.command == "triage":
+        return _cmd_triage(message=args.message)
     return 1
 
 
