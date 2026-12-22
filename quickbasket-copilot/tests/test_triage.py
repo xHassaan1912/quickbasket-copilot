@@ -242,3 +242,52 @@ def test_G11_triage_eval_scoring_and_report() -> None:
     )
     assert "Triage" in report
     assert "1 / 1" in report
+
+
+def test_R19c_cli_chat_slash_triage_command(
+    tmp_path: object, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R19-c: Inside chat, `/triage <msg>` or `/triage` (last message) runs triage without leaving chat."""
+    from pathlib import Path
+
+    from copilot.agent import build_agent
+    from copilot.cli import run_chat_loop
+    from copilot.store import Store
+    from copilot.triage import TicketTriage
+
+    data_dir = Path(__file__).resolve().parent.parent / "data"
+    store = Store(data_dir=data_dir, today="2026-12-21")
+    scripted_triage = TicketTriage(
+        category="complaint",
+        priority="normal",
+        language="english",
+        order_id=None,
+        summary="Kettle shock and smoke",
+        needs_human=False,
+    )
+    model = FakeChatModel(
+        replies=["I am sorry about the kettle, let me help."],
+        structured_replies=[scripted_triage, scripted_triage],
+    )
+    log_path = Path(str(tmp_path)) / "copilot.jsonl"
+    agent = build_agent(model=model, store=store, log_path=log_path)
+
+    inputs = iter(
+        [
+            "The kettle gave a shock and there was smoke",
+            "/triage",
+            "/triage Do you have basmati rice?",
+            "exit",
+        ]
+    )
+    run_chat_loop(
+        agent=agent,
+        input_fn=lambda _prompt: next(inputs),
+        log_path=log_path,
+        model=model,
+    )
+
+    out = capsys.readouterr().out
+    assert "I am sorry about the kettle" in out
+    assert out.count("Ticket Triage:") == 2
+    assert "urgent" in out

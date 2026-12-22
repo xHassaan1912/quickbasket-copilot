@@ -189,10 +189,15 @@ def run_chat_loop(
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
     log_path: str | Path | None = None,
+    model: Any | None = None,
 ) -> int:
-    """Run the interactive staff chat loop with new-chat, exit, and HITL approval (R26, R27, G8)."""
+    """Run the interactive staff chat loop with /triage, new-chat, exit, and HITL approval."""
     thread_id = uuid4().hex[:12]
-    output_fn("QuickBasket Support Copilot (type 'new' for a new chat, 'exit' to quit)")
+    last_user_message = ""
+    output_fn(
+        "QuickBasket Support Copilot "
+        "(type '/triage <msg>' or '/triage' for last msg, 'new' for a new chat, 'exit' to quit)"
+    )
 
     def _approval_callback(action_request: dict[str, Any]) -> tuple[str, str]:
         return _prompt_staff_approval(action_request, input_fn=input_fn, output_fn=output_fn)
@@ -204,14 +209,31 @@ def run_chat_loop(
             output_fn("\nGoodbye!")
             return 0
 
-        command = raw.strip().lower()
+        stripped = raw.strip()
+        command = stripped.lower()
         if command == "exit":
             output_fn("Goodbye!")
             return 0
         if command == "new":
             thread_id = uuid4().hex[:12]
+            last_user_message = ""
             output_fn("Started a new chat.")
             continue
+        if command == "/triage" or command.startswith("/triage "):
+            target_text = stripped[len("/triage") :].strip() or last_user_message
+            if not target_text:
+                output_fn("Usage: /triage <customer message>")
+                continue
+            try:
+                triage_model = model if model is not None else get_model()
+                triage_result = triage_message(target_text, triage_model)
+                output_fn(format_triage(triage_result))
+            except Exception as exc:  # noqa: BLE001
+                output_fn(f"Triage failed ({type(exc).__name__}): {exc}")
+            continue
+
+        if stripped:
+            last_user_message = raw
 
         try:
             reply = run_chat_turn(
@@ -313,7 +335,7 @@ def _cmd_chat(log_path: Path) -> int:
 
     store = Store()
     agent = build_agent(model=model, store=store, log_path=log_path)
-    return run_chat_loop(agent=agent, log_path=log_path)
+    return run_chat_loop(agent=agent, log_path=log_path, model=model)
 
 
 def _build_parser() -> argparse.ArgumentParser:
