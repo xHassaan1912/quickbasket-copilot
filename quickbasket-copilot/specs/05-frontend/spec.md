@@ -45,3 +45,4 @@ QuickBasket staff need a simple, responsive browser interface to chat with the S
 
 ## 8. Change log
 - v1 (2026-12-22): first version covering Bonus 4 Frontend chat page and staff panel
+- v2 (2026-12-22): Daraz-style Customer Storefront + Help Center + floating live chat widget, separate Staff Panel view switcher, and read-only `GET /products` catalog browse

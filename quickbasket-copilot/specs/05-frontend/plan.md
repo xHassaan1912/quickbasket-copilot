@@ -37,9 +37,9 @@ const state = {
 | `refreshStaffPanel()` (`frontend/app.js`) | none | Fetches `/logs/summary`, `/tickets`, and `/refunds` in parallel and updates KPI cards + active tab | B4-4, B4-5 |
 
 ## 5. Screens
-Two-column desktop workspace (stacks vertically on narrow screens):
-- **Left Pane (Customer Chat):** Header (`QB` badge, online/guardrails status, `thread_id`, **New Chat** button), Daraz-style quick-reply chips, scrollable chat bubbles with color-coded tool badges, sticky composer.
-- **Right Pane (Staff Panel):** Pinned HITL Pending Refund Approval Card (exact Order ID / SKU / Reason + reason input + Approve/Reject buttons), 8-metric live Log Summary grid + Refresh button, tabbed Tickets & Refunds list with priority badges.
+Two-view layout with a top utility switcher (`Customer Store` vs `Staff Panel`):
+- **Customer Store View (default):** Daraz-inspired orange header + product search bar, hero order tracker, self-service Help Center shortcut cards, live filterable product catalog (`GET /products`), store policy strip, and a floating bottom-right **Live Chat** widget (`id="chat-widget"`, launcher `id="chat-launcher"`).
+- **Staff Panel View (separate tab):** Pinned HITL Pending Refund Approval Card (exact Order ID / SKU / Reason + reason input + Approve/Reject buttons), 8-metric live Log Summary grid + Refresh button, tabbed Tickets & Refunds list with priority badges.
 
 ## 6. Test plan
 | Test name | Checks criterion | Test file |
@@ -50,6 +50,8 @@ Two-column desktop workspace (stacks vertically on narrow screens):
 | `test_B4_4a_frontend_wires_staff_panel_endpoints` | B4-4-a | `tests/test_frontend.py` |
 | `test_B4_5a_frontend_assets_contain_no_secrets_and_no_unsafe_innerhtml` | B4-5-a, XSS edge case | `tests/test_frontend.py` |
 | `test_B4_6a_end_to_end_frontend_and_refund_approval_flow` | B4-1 to B4-5 | `tests/test_frontend.py` |
+| `test_B4_7a_products_endpoint_lists_and_filters_catalog` | v2 catalog browse | `tests/test_frontend.py` |
+| `test_B4_8a_customer_storefront_floating_chat_and_staff_switcher` | v2 storefront & switcher | `tests/test_frontend.py` |
 
 ## 7. Risks
 - **XSS from untrusted customer messages, order notes, or ticket summaries:** Strictly use `document.createElement` + `.textContent` across `frontend/app.js` (zero `.innerHTML`), verified by `test_B4_5a`.

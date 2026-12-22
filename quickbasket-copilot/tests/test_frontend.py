@@ -180,3 +180,54 @@ def test_B4_6a_end_to_end_frontend_and_refund_approval_flow(tmp_path: Path) -> N
 
     summary = client.get("/logs/summary").json()
     assert summary["refunds_approved"] == 1
+
+
+def test_B4_7a_products_endpoint_lists_and_filters_catalog(tmp_path: Path) -> None:
+    """B4-7-a: GET /products returns catalog items and supports category and query filtering."""
+    client, _store, _log_path = _make_client(FakeChatModel(replies=[]), tmp_path)
+
+    all_res = client.get("/products")
+    assert all_res.status_code == 200
+    all_items = all_res.json()
+    assert len(all_items) == 20
+    assert {"sku", "name", "category", "price", "in_stock"} <= set(all_items[0].keys())
+
+    elec_res = client.get("/products?category=electronics")
+    assert elec_res.status_code == 200
+    elec_items = elec_res.json()
+    assert len(elec_items) == 5
+    assert all(item["category"] == "electronics" for item in elec_items)
+
+    rice_res = client.get("/products?q=rice")
+    assert rice_res.status_code == 200
+    rice_items = rice_res.json()
+    assert any(item["sku"] == "G-201" for item in rice_items)
+
+
+def test_B4_8a_customer_storefront_floating_chat_and_staff_switcher(
+    tmp_path: Path,
+) -> None:
+    """B4-8-a: Storefront includes Daraz-style catalog, Help Center, floating chat, and Staff switcher."""
+    client, _store, _log_path = _make_client(FakeChatModel(replies=[]), tmp_path)
+
+    html = client.get("/").text
+    for required_id in (
+        "view-customer-btn",
+        "view-staff-btn",
+        "customer-view",
+        "staff-view",
+        "chat-launcher",
+        "chat-widget",
+        "store-search",
+        "products-grid",
+        "track-order-form",
+        "staff-pending-badge",
+    ):
+        assert required_id in html
+
+    js = client.get("/static/app.js").text
+    assert "/products" in js
+    assert "customer-view" in js
+    assert "staff-view" in js
+    for unsafe_sink in ("innerHTML", "outerHTML", "document.write"):
+        assert unsafe_sink not in js

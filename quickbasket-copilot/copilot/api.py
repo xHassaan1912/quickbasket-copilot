@@ -225,6 +225,32 @@ def create_app(
         """Return the 8-counter log summary for this server's log file."""
         return summarize_logs(resolved_log_path)
 
+    @app.get("/products")
+    def get_products(q: str = "", category: str = "") -> list[dict[str, Any]]:
+        """Return read-only catalog products filtered by optional category and search query."""
+        needle = q.strip().lower()
+        cat = category.strip().lower()
+        items: list[dict[str, Any]] = []
+        for product in active_store._products:
+            prod_cat = str(product.get("category", "")).lower()
+            if cat and cat != "all" and prod_cat != cat:
+                continue
+            if needle:
+                name = str(product.get("name", "")).lower()
+                sku = str(product.get("sku", "")).lower()
+                if needle not in name and needle not in sku:
+                    continue
+            items.append(
+                {
+                    "sku": str(product["sku"]),
+                    "name": str(product["name"]),
+                    "category": str(product["category"]),
+                    "price": int(product["price"]),
+                    "in_stock": bool(product["in_stock"]),
+                }
+            )
+        return items
+
     if FRONTEND_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
