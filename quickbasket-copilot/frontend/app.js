@@ -1,5 +1,9 @@
 (() => {
   const ACTION_TOOLS = new Set(["issue_refund", "create_ticket"]);
+  const API_BASE =
+    (typeof window.QUICKBASKET_API_URL === "string" &&
+      window.QUICKBASKET_API_URL.trim().replace(/\/+$/, "")) ||
+    "http://127.0.0.1:8000";
 
   function createThreadId() {
     if (window.crypto && typeof window.crypto.randomUUID === "function") {
@@ -258,7 +262,7 @@
       params.set("q", state.searchQuery.trim());
     }
     const qs = params.toString();
-    const url = qs ? "/products?" + qs : "/products";
+    const url = API_BASE + (qs ? "/products?" + qs : "/products");
 
     try {
       const res = await fetch(url);
@@ -268,7 +272,10 @@
       const items = await res.json();
       renderProducts(Array.isArray(items) ? items : []);
     } catch (_err) {
-      catalogCount.textContent = "Unable to load products right now.";
+      catalogCount.textContent =
+        "Unable to connect to backend API at " +
+        API_BASE +
+        ". Start FastAPI on port 8000.";
     }
   }
 
@@ -417,9 +424,9 @@
   async function refreshStaffPanel() {
     try {
       const [summaryRes, ticketsRes, refundsRes] = await Promise.all([
-        fetch("/logs/summary"),
-        fetch("/tickets"),
-        fetch("/refunds"),
+        fetch(API_BASE + "/logs/summary"),
+        fetch(API_BASE + "/tickets"),
+        fetch(API_BASE + "/refunds"),
       ]);
       if (!summaryRes.ok || !ticketsRes.ok || !refundsRes.ok) {
         throw new Error("Could not refresh staff panel data.");
@@ -477,7 +484,7 @@
     setBusy(true);
 
     try {
-      const res = await fetch("/chat", {
+      const res = await fetch(API_BASE + "/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -510,7 +517,7 @@
     setBusy(true);
 
     try {
-      const res = await fetch("/approve", {
+      const res = await fetch(API_BASE + "/approve", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

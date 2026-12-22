@@ -1,15 +1,22 @@
-"""Offline FastAPI TestClient tests for Bonus 4: Frontend web UI (rules B4-1 to B4-5)."""
+"""Offline FastAPI TestClient & standalone server tests for Bonus 4: Frontend web UI."""
 
 from __future__ import annotations
 
+import importlib.util
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
+import httpx
 from fastapi.testclient import TestClient
 
 from copilot.store import Store
 from tests.fakes import FakeChatModel, tool_call_reply
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+FRONTEND_SERVER_PATH = Path(__file__).resolve().parent.parent / "frontend" / "server.py"
 TODAY = "2026-12-21"
 
 
@@ -26,117 +33,142 @@ def _make_client(
     return TestClient(app), store, log_path
 
 
-def test_B4_1a_root_serves_html_frontend_and_static_assets(tmp_path: Path) -> None:
-    """B4-1-a: GET / serves HTML UI and /static serves styles.css and app.js."""
-    client, _store, _log_path = _make_client(FakeChatModel(replies=[]), tmp_path)
-
-    root_res = client.get("/")
-    assert root_res.status_code == 200
-    assert "text/html" in root_res.headers.get("content-type", "")
-    assert "QuickBasket Support Copilot" in root_res.text
-    assert "Staff Panel" in root_res.text
-    assert "/static/styles.css" in root_res.text
-    assert "/static/app.js" in root_res.text
-
-    css_res = client.get("/static/styles.css")
-    assert css_res.status_code == 200
-    assert "text/css" in css_res.headers.get("content-type", "")
-
-    js_res = client.get("/static/app.js")
-    assert js_res.status_code == 200
-    assert "javascript" in js_res.headers.get("content-type", "").lower()
+def _load_create_frontend_server() -> Any:
+    """Load create_frontend_server from frontend/server.py without turning frontend/ into a package."""
+    spec = importlib.util.spec_from_file_location("frontend_server", FRONTEND_SERVER_PATH)
+    assert spec is not None and spec.loader is not None, f"Missing {FRONTEND_SERVER_PATH}"
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.create_frontend_server
 
 
-def test_B4_2a_frontend_wires_chat_quick_replies_tool_badges_and_new_chat(
+@contextmanager
+def _running_frontend_server() -> Iterator[str]:
+    """Start the standalone frontend server on an ephemeral local port for isolated tests."""
+    create_frontend_server = _load_create_frontend_server()
+    server = create_frontend_server(host="127.0.0.1", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_B4_1a_standalone_frontend_server_serves_html_css_js_and_blocks_py(
     tmp_path: Path,
 ) -> None:
-    """B4-2-a: Frontend HTML/JS wires chat form, quick-reply chips, tool badges, and new chat."""
+    """B4-1-a: Standalone frontend server serves HTML/CSS/JS, blocks .py, and backend GET / returns 404."""
     client, _store, _log_path = _make_client(FakeChatModel(replies=[]), tmp_path)
+    assert client.get("/").status_code == 404
 
-    html = client.get("/").text
-    for required_id in ("new-chat-btn", "chat-form", "chat-input", "chat-messages"):
-        assert required_id in html
-    assert "data-quick-msg" in html
+    with _running_frontend_server() as base_url:
+        root_res = httpx.get(f"{base_url}/")
+        assert root_res.status_code == 200
+        assert "text/html" in root_res.headers.get("content-type", "")
+        assert "QuickBasket Support Copilot" in root_res.text
+        assert "Staff Panel" in root_res.text
+        assert "./styles.css" in root_res.text
+        assert "./app.js" in root_res.text
 
-    js = client.get("/static/app.js").text
-    assert "/chat" in js
-    assert "tools_called" in js
-    assert "threadId" in js
+        css_res = httpx.get(f"{base_url}/styles.css")
+        assert css_res.status_code == 200
+        assert "text/css" in css_res.headers.get("content-type", "")
+
+        js_res = httpx.get(f"{base_url}/app.js")
+        assert js_res.status_code == 200
+        assert "javascript" in js_res.headers.get("content-type", "").lower()
+
+        py_res = httpx.get(f"{base_url}/server.py")
+        assert py_res.status_code == 404
 
 
-def test_B4_3a_frontend_wires_hitl_approval_card_to_post_approve(tmp_path: Path) -> None:
+def test_B4_2a_frontend_wires_chat_quick_replies_tool_badges_and_new_chat() -> None:
+    """B4-2-a: Frontend HTML/JS wires chat form, quick-reply chips, tool badges, and API_BASE."""
+    with _running_frontend_server() as base_url:
+        html = httpx.get(f"{base_url}/").text
+        for required_id in ("new-chat-btn", "chat-form", "chat-input", "chat-messages"):
+            assert required_id in html
+        assert "data-quick-msg" in html
+
+        js = httpx.get(f"{base_url}/app.js").text
+        assert "API_BASE" in js
+        assert "http://127.0.0.1:8000" in js
+        assert "/chat" in js
+        assert "tools_called" in js
+        assert "threadId" in js
+
+
+def test_B4_3a_frontend_wires_hitl_approval_card_to_post_approve() -> None:
     """B4-3-a: Frontend HTML/JS renders pending approval card and posts decisions to /approve."""
-    client, _store, _log_path = _make_client(FakeChatModel(replies=[]), tmp_path)
+    with _running_frontend_server() as base_url:
+        html = httpx.get(f"{base_url}/").text
+        for required_id in ("approval-card", "approve-btn", "reject-btn", "approval-reason"):
+            assert required_id in html
 
-    html = client.get("/").text
-    for required_id in ("approval-card", "approve-btn", "reject-btn", "approval-reason"):
-        assert required_id in html
-
-    js = client.get("/static/app.js").text
-    assert "approval_required" in js
-    assert "/approve" in js
-    assert "thread_id" in js
-    assert "decision" in js
-    assert "reason" in js
+        js = httpx.get(f"{base_url}/app.js").text
+        assert "approval_required" in js
+        assert "/approve" in js
+        assert "thread_id" in js
+        assert "decision" in js
+        assert "reason" in js
 
 
-def test_B4_4a_frontend_wires_staff_panel_endpoints(tmp_path: Path) -> None:
+def test_B4_4a_frontend_wires_staff_panel_endpoints() -> None:
     """B4-4-a: Staff Panel includes all 8 log metrics, tickets/refunds tabs, and endpoint fetches."""
-    client, _store, _log_path = _make_client(FakeChatModel(replies=[]), tmp_path)
+    with _running_frontend_server() as base_url:
+        html = httpx.get(f"{base_url}/").text
+        for metric in (
+            "messages_in",
+            "messages_out",
+            "tool_calls",
+            "tool_errors",
+            "blocked",
+            "refunds_approved",
+            "refunds_rejected",
+            "errors",
+        ):
+            assert metric in html
+        for control_id in ("refresh-btn", "tab-tickets", "tab-refunds"):
+            assert control_id in html
 
-    html = client.get("/").text
-    for metric in (
-        "messages_in",
-        "messages_out",
-        "tool_calls",
-        "tool_errors",
-        "blocked",
-        "refunds_approved",
-        "refunds_rejected",
-        "errors",
-    ):
-        assert metric in html
-    for control_id in ("refresh-btn", "tab-tickets", "tab-refunds"):
-        assert control_id in html
-
-    js = client.get("/static/app.js").text
-    assert "/logs/summary" in js
-    assert "/tickets" in js
-    assert "/refunds" in js
+        js = httpx.get(f"{base_url}/app.js").text
+        assert "/logs/summary" in js
+        assert "/tickets" in js
+        assert "/refunds" in js
 
 
-def test_B4_5a_frontend_assets_contain_no_secrets_and_no_unsafe_innerhtml(
-    tmp_path: Path,
-) -> None:
+def test_B4_5a_frontend_assets_contain_no_secrets_and_no_unsafe_innerhtml() -> None:
     """B4-5-a: Served frontend assets expose zero secrets/keys and avoid unsafe innerHTML."""
-    client, _store, _log_path = _make_client(FakeChatModel(replies=[]), tmp_path)
+    with _running_frontend_server() as base_url:
+        root_res = httpx.get(f"{base_url}/")
+        css_res = httpx.get(f"{base_url}/styles.css")
+        js_res = httpx.get(f"{base_url}/app.js")
+        assert root_res.status_code == 200
+        assert css_res.status_code == 200
+        assert js_res.status_code == 200
 
-    root_res = client.get("/")
-    css_res = client.get("/static/styles.css")
-    js_res = client.get("/static/app.js")
-    assert root_res.status_code == 200
-    assert css_res.status_code == 200
-    assert js_res.status_code == 200
+        html = root_res.text
+        css = css_res.text
+        js = js_res.text
+        combined = "\n".join((html, css, js))
 
-    html = root_res.text
-    css = css_res.text
-    js = js_res.text
-    combined = "\n".join((html, css, js))
+        for forbidden in (
+            "GOOGLE_API_KEY",
+            "AIza",
+            "generativelanguage.googleapis.com",
+            "QB-SECRET-7731",
+        ):
+            assert forbidden not in combined
 
-    for forbidden in (
-        "GOOGLE_API_KEY",
-        "AIza",
-        "generativelanguage.googleapis.com",
-        "QB-SECRET-7731",
-    ):
-        assert forbidden not in combined
-
-    for unsafe_sink in ("innerHTML", "outerHTML", "document.write"):
-        assert unsafe_sink not in js
+        for unsafe_sink in ("innerHTML", "outerHTML", "document.write"):
+            assert unsafe_sink not in js
 
 
-def test_B4_6a_end_to_end_frontend_and_refund_approval_flow(tmp_path: Path) -> None:
-    """B4-6-a: End-to-end GET / followed by /chat pause and /approve updates refunds and summary."""
+def test_B4_6a_end_to_end_cors_and_refund_approval_flow(tmp_path: Path) -> None:
+    """B4-6-a: CORS preflight passes for port 3000 and /chat pause + /approve updates refunds/summary."""
     model = FakeChatModel(
         replies=[
             tool_call_reply(
@@ -148,10 +180,22 @@ def test_B4_6a_end_to_end_frontend_and_refund_approval_flow(tmp_path: Path) -> N
     )
     client, _store, _log_path = _make_client(model, tmp_path)
 
-    assert client.get("/").status_code == 200
+    preflight = client.options(
+        "/chat",
+        headers={
+            "Origin": "http://127.0.0.1:3000",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") in (
+        "*",
+        "http://127.0.0.1:3000",
+    )
 
     chat_res = client.post(
         "/chat",
+        headers={"Origin": "http://127.0.0.1:3000"},
         json={
             "thread_id": "ui-e2e-1",
             "message": "The milk in order QB-1001 was spoiled, I want a refund",
@@ -163,6 +207,7 @@ def test_B4_6a_end_to_end_frontend_and_refund_approval_flow(tmp_path: Path) -> N
 
     approve_res = client.post(
         "/approve",
+        headers={"Origin": "http://127.0.0.1:3000"},
         json={
             "thread_id": "ui-e2e-1",
             "decision": "approve",
@@ -183,11 +228,16 @@ def test_B4_6a_end_to_end_frontend_and_refund_approval_flow(tmp_path: Path) -> N
 
 
 def test_B4_7a_products_endpoint_lists_and_filters_catalog(tmp_path: Path) -> None:
-    """B4-7-a: GET /products returns catalog items and supports category and query filtering."""
-    client, _store, _log_path = _make_client(FakeChatModel(replies=[]), tmp_path)
+    """B4-7-a: GET /products returns catalog items, supports filtering, and allows CORS origin."""
+    model = FakeChatModel(replies=[])
+    client, _store, _log_path = _make_client(model, tmp_path)
 
-    all_res = client.get("/products")
+    all_res = client.get("/products", headers={"Origin": "http://127.0.0.1:3000"})
     assert all_res.status_code == 200
+    assert all_res.headers.get("access-control-allow-origin") in (
+        "*",
+        "http://127.0.0.1:3000",
+    )
     all_items = all_res.json()
     assert len(all_items) == 20
     assert {"sku", "name", "category", "price", "in_stock"} <= set(all_items[0].keys())
@@ -204,30 +254,28 @@ def test_B4_7a_products_endpoint_lists_and_filters_catalog(tmp_path: Path) -> No
     assert any(item["sku"] == "G-201" for item in rice_items)
 
 
-def test_B4_8a_customer_storefront_floating_chat_and_staff_switcher(
-    tmp_path: Path,
-) -> None:
+def test_B4_8a_customer_storefront_floating_chat_and_staff_switcher() -> None:
     """B4-8-a: Storefront includes Daraz-style catalog, Help Center, floating chat, and Staff switcher."""
-    client, _store, _log_path = _make_client(FakeChatModel(replies=[]), tmp_path)
+    with _running_frontend_server() as base_url:
+        html = httpx.get(f"{base_url}/").text
+        for required_id in (
+            "view-customer-btn",
+            "view-staff-btn",
+            "customer-view",
+            "staff-view",
+            "chat-launcher",
+            "chat-widget",
+            "store-search",
+            "products-grid",
+            "track-order-form",
+            "staff-pending-badge",
+        ):
+            assert required_id in html
 
-    html = client.get("/").text
-    for required_id in (
-        "view-customer-btn",
-        "view-staff-btn",
-        "customer-view",
-        "staff-view",
-        "chat-launcher",
-        "chat-widget",
-        "store-search",
-        "products-grid",
-        "track-order-form",
-        "staff-pending-badge",
-    ):
-        assert required_id in html
-
-    js = client.get("/static/app.js").text
-    assert "/products" in js
-    assert "customer-view" in js
-    assert "staff-view" in js
-    for unsafe_sink in ("innerHTML", "outerHTML", "document.write"):
-        assert unsafe_sink not in js
+        js = httpx.get(f"{base_url}/app.js").text
+        assert "/products" in js
+        assert "API_BASE" in js
+        assert "customer-view" in js
+        assert "staff-view" in js
+        for unsafe_sink in ("innerHTML", "outerHTML", "document.write"):
+            assert unsafe_sink not in js

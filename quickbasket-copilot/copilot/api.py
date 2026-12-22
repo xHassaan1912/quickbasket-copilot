@@ -7,8 +7,6 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
 from langchain.messages import AIMessage, HumanMessage
 from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.types import Command
@@ -21,7 +19,6 @@ from copilot.logs import log_event, summarize_logs
 from copilot.store import Store
 
 DEFAULT_LOG_PATH = Path("logs/copilot.jsonl")
-FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 
 class ChatRequest(BaseModel):
@@ -250,14 +247,6 @@ def create_app(
                 }
             )
         return items
-
-    if FRONTEND_DIR.exists():
-        app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
-
-        @app.get("/", include_in_schema=False)
-        def get_frontend_index() -> FileResponse:
-            """Serve the QuickBasket Support Copilot web UI."""
-            return FileResponse(FRONTEND_DIR / "index.html")
 
     return app
 
