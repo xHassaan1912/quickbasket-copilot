@@ -254,8 +254,8 @@ def test_B4_7a_products_endpoint_lists_and_filters_catalog(tmp_path: Path) -> No
     assert any(item["sku"] == "G-201" for item in rice_items)
 
 
-def test_B4_8a_customer_storefront_floating_chat_and_staff_switcher() -> None:
-    """B4-8-a: Storefront includes Daraz-style catalog, Help Center, floating chat, and Staff switcher."""
+def test_B4_8a_customer_care_portal_live_chat_faqs_and_staff_switcher() -> None:
+    """B4-8-a: UI presents a dedicated Customer Care Support Portal with live chat, FAQs, and Staff switcher."""
     with _running_frontend_server() as base_url:
         html = httpx.get(f"{base_url}/").text
         for required_id in (
@@ -263,19 +263,28 @@ def test_B4_8a_customer_storefront_floating_chat_and_staff_switcher() -> None:
             "view-staff-btn",
             "customer-view",
             "staff-view",
-            "chat-launcher",
-            "chat-widget",
-            "store-search",
-            "products-grid",
+            "help-search-form",
+            "help-search",
+            "chat-panel",
             "track-order-form",
+            "faq-accordion",
+            "backend-status",
             "staff-pending-badge",
         ):
             assert required_id in html
 
+        for grocery_storefront_text in (
+            "Shop QuickBasket Catalog",
+            "Fresh Groceries &amp; Home Essentials",
+            "Fresh Groceries & Home Essentials",
+        ):
+            assert grocery_storefront_text not in html
+
         js = httpx.get(f"{base_url}/app.js").text
-        assert "/products" in js
         assert "API_BASE" in js
         assert "customer-view" in js
         assert "staff-view" in js
+        assert "help-search-form" in js
+        assert "backend-status" in js
         for unsafe_sink in ("innerHTML", "outerHTML", "document.write"):
             assert unsafe_sink not in js

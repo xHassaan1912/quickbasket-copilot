@@ -42,8 +42,10 @@ QuickBasket staff need a simple, responsive browser interface to chat with the S
 | Question | Client's answer |
 |---|---|
 | Should the frontend require installing Node/npm or run on FastAPI port 8000? | Keep it zero-dependency static HTML/CSS/JS, but run it on its own dedicated frontend port (`3000`), separate from the FastAPI backend on port `8000` (via CORS). |
+| Should the UI look like an online grocery store or a dedicated Customer Care Support portal? | Dedicated Customer Care Support portal (Help Center hero search, self-service support actions, embedded live chat front-and-center, order tracker, interactive FAQ accordion, and separate Staff Panel — no grocery store catalog grid). |
 
 ## 8. Change log
 - v1 (2026-12-22): first version covering Bonus 4 Frontend chat page and staff panel
 - v2 (2026-12-22): Daraz-style Customer Storefront + Help Center + floating live chat widget, separate Staff Panel view switcher, and read-only `GET /products` catalog browse
 - v3 (2026-12-22): Decoupled frontend onto standalone port 3000 server (frontend/server.py) calling pure FastAPI backend on port 8000 via CORS
+- v4 (2026-12-22): Redesigned UI into a dedicated Customer Care Support Portal (Daraz Help Center + Zendesk/Intercom style) with front-and-center live support chat, FAQ accordion, order tracker, and separate Staff Panel

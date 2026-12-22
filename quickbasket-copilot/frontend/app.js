@@ -12,11 +12,16 @@
     return "web-" + Math.random().toString(36).slice(2, 10);
   }
 
+  function currentTimestamp() {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    return hh + ":" + mm;
+  }
+
   const state = {
     threadId: createThreadId(),
     activeView: "customer",
-    activeCategory: "all",
-    searchQuery: "",
     pendingApprovals: [],
     activeTab: "tickets",
     tickets: [],
@@ -24,30 +29,25 @@
     busy: false,
   };
 
-  // View switching elements
+  // Navigation & status elements
   const viewCustomerBtn = document.getElementById("view-customer-btn");
   const viewStaffBtn = document.getElementById("view-staff-btn");
   const backToStoreBtn = document.getElementById("back-to-store-btn");
   const customerView = document.getElementById("customer-view");
   const staffView = document.getElementById("staff-view");
   const staffPendingBadge = document.getElementById("staff-pending-badge");
+  const backendStatus = document.getElementById("backend-status");
+  const backendStatusText = document.getElementById("backend-status-text");
 
-  // Storefront elements
-  const storeSearchForm = document.getElementById("store-search-form");
-  const storeSearchInput = document.getElementById("store-search");
+  // Help Center & self-service elements
+  const helpSearchForm = document.getElementById("help-search-form");
+  const helpSearchInput = document.getElementById("help-search");
   const trackOrderForm = document.getElementById("track-order-form");
   const trackOrderInput = document.getElementById("track-order-input");
-  const navTrackBtn = document.getElementById("nav-track-btn");
-  const navChatBtn = document.getElementById("nav-chat-btn");
-  const heroOpenChatBtn = document.getElementById("hero-open-chat-btn");
-  const productsGrid = document.getElementById("products-grid");
-  const catalogCount = document.getElementById("catalog-count");
-  const categoryPills = document.querySelectorAll("[data-category]");
 
-  // Floating chat widget elements
-  const chatLauncher = document.getElementById("chat-launcher");
-  const chatWidget = document.getElementById("chat-widget");
-  const chatCloseBtn = document.getElementById("chat-close-btn");
+  // Embedded Live Support Chat elements
+  const chatPanel = document.getElementById("chat-panel");
+  const customerThreadLabel = document.getElementById("customer-thread-label");
   const threadIdLabel = document.getElementById("thread-id-label");
   const newChatBtn = document.getElementById("new-chat-btn");
   const chatMessages = document.getElementById("chat-messages");
@@ -56,7 +56,7 @@
   const chatInput = document.getElementById("chat-input");
   const sendBtn = document.getElementById("send-btn");
 
-  // Staff panel elements
+  // Staff Panel elements
   const refreshBtn = document.getElementById("refresh-btn");
   const approvalCard = document.getElementById("approval-card");
   const approvalBadge = document.getElementById("approval-status-badge");
@@ -76,6 +76,17 @@
   const refundsCount = document.getElementById("refunds-count");
   const recordsList = document.getElementById("records-list");
 
+  function setBackendStatus(isOnline) {
+    backendStatus.classList.remove("status-pill--checking", "status-pill--online", "status-pill--offline");
+    if (isOnline) {
+      backendStatus.classList.add("status-pill--online");
+      backendStatusText.textContent = "Support API Online";
+    } else {
+      backendStatus.classList.add("status-pill--offline");
+      backendStatusText.textContent = "Start Backend (:8000)";
+    }
+  }
+
   function switchView(viewName) {
     state.activeView = viewName;
     const isCustomer = viewName === "customer";
@@ -88,19 +99,16 @@
     viewStaffBtn.setAttribute("aria-selected", String(!isCustomer));
 
     if (!isCustomer) {
-      refreshStaffPanel();
+      refreshStaffPanel(true);
     }
   }
 
-  function openChatWidget() {
-    chatWidget.classList.remove("hidden");
-    chatLauncher.classList.add("hidden");
+  function focusChatPanel() {
+    switchView("customer");
+    if (chatPanel && typeof chatPanel.scrollIntoView === "function") {
+      chatPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
     chatInput.focus();
-  }
-
-  function closeChatWidget() {
-    chatWidget.classList.add("hidden");
-    chatLauncher.classList.remove("hidden");
   }
 
   function showError(message) {
@@ -128,7 +136,16 @@
     if (role !== "system") {
       const meta = document.createElement("div");
       meta.className = "msg-meta";
-      meta.textContent = role === "user" ? "You" : "QuickBasket Copilot";
+
+      const sender = document.createElement("span");
+      sender.textContent = role === "user" ? "You" : "QuickBasket Care";
+
+      const stamp = document.createElement("span");
+      stamp.className = "msg-time";
+      stamp.textContent = currentTimestamp();
+
+      meta.appendChild(sender);
+      meta.appendChild(stamp);
       row.appendChild(meta);
     }
 
@@ -168,115 +185,11 @@
     row.className = "msg-row msg-row--bot";
     const bubble = document.createElement("div");
     bubble.className = "msg-bubble msg-bubble--bot msg-bubble--typing";
-    bubble.textContent = "Checking guardrails & store data...";
+    bubble.textContent = "Checking order records & store policy...";
     row.appendChild(bubble);
     chatMessages.appendChild(row);
     chatMessages.scrollTop = chatMessages.scrollHeight;
     return row;
-  }
-
-  function renderProducts(products) {
-    catalogCount.textContent =
-      "Showing " + String(products.length) + " QuickBasket item(s)";
-
-    if (!products || products.length === 0) {
-      const empty = document.createElement("p");
-      empty.className = "record-empty";
-      empty.textContent = "No matching products found. Try another search term.";
-      productsGrid.replaceChildren(empty);
-      return;
-    }
-
-    const cards = [];
-    for (const item of products) {
-      const card = document.createElement("article");
-      card.className = "product-card";
-
-      const thumb = document.createElement("div");
-      const category = String(item.category || "grocery").toLowerCase();
-      thumb.className = "product-card__thumb product-card__thumb--" + category;
-
-      const catBadge = document.createElement("span");
-      catBadge.className = "product-cat-badge";
-      catBadge.textContent = category;
-
-      const skuText = document.createElement("span");
-      skuText.className = "product-sku";
-      skuText.textContent = String(item.sku || "");
-
-      thumb.appendChild(catBadge);
-      thumb.appendChild(skuText);
-
-      const body = document.createElement("div");
-      body.className = "product-card__body";
-
-      const title = document.createElement("h3");
-      title.className = "product-card__name";
-      title.textContent = String(item.name || "");
-
-      const priceRow = document.createElement("div");
-      priceRow.className = "product-card__row";
-
-      const price = document.createElement("span");
-      price.className = "product-price";
-      price.textContent = "Rs " + String(item.price || 0);
-
-      const stock = document.createElement("span");
-      const inStock = Boolean(item.in_stock);
-      stock.className =
-        "stock-pill " + (inStock ? "stock-pill--in" : "stock-pill--out");
-      stock.textContent = inStock ? "In Stock" : "Out of Stock";
-
-      priceRow.appendChild(price);
-      priceRow.appendChild(stock);
-
-      const askBtn = document.createElement("button");
-      askBtn.type = "button";
-      askBtn.className = "product-ask-btn";
-      askBtn.textContent = "Ask Support";
-      askBtn.addEventListener("click", () => {
-        openChatWidget();
-        sendChatMessage(
-          "Is " + String(item.name || "") + " (" + String(item.sku || "") + ") in stock and what is the price?"
-        );
-      });
-
-      body.appendChild(title);
-      body.appendChild(priceRow);
-      body.appendChild(askBtn);
-
-      card.appendChild(thumb);
-      card.appendChild(body);
-      cards.push(card);
-    }
-
-    productsGrid.replaceChildren(...cards);
-  }
-
-  async function loadProducts() {
-    const params = new URLSearchParams();
-    if (state.activeCategory && state.activeCategory !== "all") {
-      params.set("category", state.activeCategory);
-    }
-    if (state.searchQuery.trim()) {
-      params.set("q", state.searchQuery.trim());
-    }
-    const qs = params.toString();
-    const url = API_BASE + (qs ? "/products?" + qs : "/products");
-
-    try {
-      const res = await fetch(url);
-      if (!res.ok) {
-        throw new Error("Could not load products.");
-      }
-      const items = await res.json();
-      renderProducts(Array.isArray(items) ? items : []);
-    } catch (_err) {
-      catalogCount.textContent =
-        "Unable to connect to backend API at " +
-        API_BASE +
-        ". Start FastAPI on port 8000.";
-    }
   }
 
   function renderApprovalCard() {
@@ -421,7 +334,7 @@
     recordsList.replaceChildren(...items);
   }
 
-  async function refreshStaffPanel() {
+  async function refreshStaffPanel(surfaceErrors) {
     try {
       const [summaryRes, ticketsRes, refundsRes] = await Promise.all([
         fetch(API_BASE + "/logs/summary"),
@@ -436,12 +349,20 @@
         ticketsRes.json(),
         refundsRes.json(),
       ]);
+      setBackendStatus(true);
       renderMetrics(summary);
       state.tickets = Array.isArray(tickets) ? tickets : [];
       state.refunds = Array.isArray(refunds) ? refunds : [];
       renderRecords();
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Failed to load staff panel.");
+      setBackendStatus(false);
+      if (surfaceErrors) {
+        showError(
+          err instanceof Error
+            ? err.message + " Make sure FastAPI is running on " + API_BASE + "."
+            : "Failed to load staff panel."
+        );
+      }
     }
   }
 
@@ -496,14 +417,20 @@
       if (!res.ok) {
         throw new Error(data.detail || "Chat request failed.");
       }
+      setBackendStatus(true);
       typingRow.remove();
       handleAgentResponse(data);
     } catch (err) {
+      setBackendStatus(false);
       typingRow.remove();
-      showError(err instanceof Error ? err.message : "Failed to send message.");
+      showError(
+        err instanceof Error
+          ? err.message + " Check that FastAPI backend is running on " + API_BASE + "."
+          : "Failed to send message."
+      );
     } finally {
       setBusy(false);
-      await refreshStaffPanel();
+      await refreshStaffPanel(false);
     }
   }
 
@@ -530,14 +457,16 @@
       if (!res.ok) {
         throw new Error(data.detail || "Approval request failed.");
       }
+      setBackendStatus(true);
       typingRow.remove();
       handleAgentResponse(data);
     } catch (err) {
+      setBackendStatus(false);
       typingRow.remove();
       showError(err instanceof Error ? err.message : "Approval failed.");
     } finally {
       setBusy(false);
-      await refreshStaffPanel();
+      await refreshStaffPanel(false);
     }
   }
 
@@ -545,64 +474,48 @@
     state.threadId = createThreadId();
     state.pendingApprovals = [];
     threadIdLabel.textContent = state.threadId;
+    customerThreadLabel.textContent = state.threadId;
     chatMessages.replaceChildren();
     showError("");
     renderApprovalCard();
     appendMessage(
       "bot",
-      "Assalam-o-Alaikum! Welcome to QuickBasket Support. Ask about your orders, products, delivery, or refunds.",
+      "Assalam-o-Alaikum! Welcome to QuickBasket Customer Care. Share your Order ID or question and I will check our records right away.",
       [],
       null
     );
   }
 
-  // Wire navigation & view switchers
+  // Wire view switchers
   viewCustomerBtn.addEventListener("click", () => switchView("customer"));
   viewStaffBtn.addEventListener("click", () => switchView("staff"));
   backToStoreBtn.addEventListener("click", () => switchView("customer"));
 
-  chatLauncher.addEventListener("click", openChatWidget);
-  chatCloseBtn.addEventListener("click", closeChatWidget);
-  navChatBtn.addEventListener("click", () => {
-    switchView("customer");
-    openChatWidget();
-  });
-  heroOpenChatBtn.addEventListener("click", openChatWidget);
-  navTrackBtn.addEventListener("click", () => {
-    switchView("customer");
-    trackOrderInput.focus();
-  });
-
-  // Wire storefront search & category filters
-  storeSearchForm.addEventListener("submit", (event) => {
+  // Wire Help Center search hero
+  helpSearchForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    state.searchQuery = storeSearchInput.value;
-    switchView("customer");
-    loadProducts();
+    const query = helpSearchInput.value.trim();
+    if (!query) {
+      focusChatPanel();
+      return;
+    }
+    helpSearchInput.value = "";
+    focusChatPanel();
+    sendChatMessage(query);
   });
 
-  for (const pill of categoryPills) {
-    pill.addEventListener("click", () => {
-      state.activeCategory = pill.getAttribute("data-category") || "all";
-      for (const p of categoryPills) {
-        p.classList.toggle("cat-pill--active", p === pill);
-      }
-      loadProducts();
-    });
-  }
-
-  // Wire hero order tracker
+  // Wire Quick Order Tracker card
   trackOrderForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const orderText = trackOrderInput.value.trim();
-    openChatWidget();
+    focusChatPanel();
     if (orderText) {
       sendChatMessage("Where is my order " + orderText + "?");
       trackOrderInput.value = "";
     }
   });
 
-  // Wire chat form, quick chips, and staff controls
+  // Wire chat composer, quick prompts, and staff controls
   chatForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const text = chatInput.value;
@@ -611,7 +524,7 @@
   });
 
   newChatBtn.addEventListener("click", resetChat);
-  refreshBtn.addEventListener("click", refreshStaffPanel);
+  refreshBtn.addEventListener("click", () => refreshStaffPanel(true));
   approveBtn.addEventListener("click", () => submitApproval("approve"));
   rejectBtn.addEventListener("click", () => submitApproval("reject"));
 
@@ -633,17 +546,16 @@
     renderRecords();
   });
 
-  for (const chip of document.querySelectorAll("[data-quick-msg]")) {
-    chip.addEventListener("click", () => {
-      const msg = chip.getAttribute("data-quick-msg") || "";
+  for (const trigger of document.querySelectorAll("[data-quick-msg]")) {
+    trigger.addEventListener("click", () => {
+      const msg = trigger.getAttribute("data-quick-msg") || "";
       if (msg) {
-        openChatWidget();
+        focusChatPanel();
         sendChatMessage(msg);
       }
     });
   }
 
   resetChat();
-  loadProducts();
-  refreshStaffPanel();
+  refreshStaffPanel(false);
 })();

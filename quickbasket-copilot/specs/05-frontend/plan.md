@@ -37,8 +37,8 @@ const state = {
 | `refreshStaffPanel()` (`frontend/app.js`) | none | Fetches `{API_BASE}/logs/summary`, `{API_BASE}/tickets`, and `{API_BASE}/refunds` in parallel and updates KPI cards + active tab | B4-4, B4-5 |
 
 ## 5. Screens
-Two-view layout with a top utility switcher (`Customer Store` vs `Staff Panel`):
-- **Customer Store View (default):** Daraz-inspired orange header + product search bar, hero order tracker, self-service Help Center shortcut cards, live filterable product catalog (`GET /products`), store policy strip, and a floating bottom-right **Live Chat** widget (`id="chat-widget"`, launcher `id="chat-launcher"`).
+Two-view Customer Care workspace with a clean top switcher (`Customer Care` vs `Staff Panel`) and live backend connection pill (`backend-status`):
+- **Customer Care Support Portal (default):** Help Center gradient hero with prominent support search (`help-search-form`) and quick popular chips, 6 self-service topic cards (`Track My Order`, `Returns & Refunds`, `Cancel an Order`, `Damaged / Missing Item`, `Product Availability`, `Delivery & Policies`), and a 2-column Care Hub featuring an always-visible embedded Live Customer Care Chat (`chat-panel`) on the left and a Customer Self-Service Sidebar (Quick Order Tracker `track-order-form`, 4-item FAQ accordion `faq-accordion`, and Support SLA card) on the right.
 - **Staff Panel View (separate tab):** Pinned HITL Pending Refund Approval Card (exact Order ID / SKU / Reason + reason input + Approve/Reject buttons), 8-metric live Log Summary grid + Refresh button, tabbed Tickets & Refunds list with priority badges.
 
 ## 6. Test plan
@@ -51,7 +51,7 @@ Two-view layout with a top utility switcher (`Customer Store` vs `Staff Panel`):
 | `test_B4_5a_frontend_assets_contain_no_secrets_and_no_unsafe_innerhtml` | B4-5-a, XSS edge case | `tests/test_frontend.py` |
 | `test_B4_6a_end_to_end_cors_and_refund_approval_flow` | B4-1 to B4-5 | `tests/test_frontend.py` |
 | `test_B4_7a_products_endpoint_lists_and_filters_catalog` | v2 catalog browse | `tests/test_frontend.py` |
-| `test_B4_8a_customer_storefront_floating_chat_and_staff_switcher` | v2 storefront & switcher | `tests/test_frontend.py` |
+| `test_B4_8a_customer_care_portal_live_chat_faqs_and_staff_switcher` | Customer Care Portal & switcher | `tests/test_frontend.py` |
 
 ## 7. Risks
 - **XSS from untrusted customer messages, order notes, or ticket summaries:** Strictly use `document.createElement` + `.textContent` across `frontend/app.js` (zero `.innerHTML`), verified by `test_B4_5a`.

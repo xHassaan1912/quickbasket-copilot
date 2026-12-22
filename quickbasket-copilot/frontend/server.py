@@ -74,8 +74,8 @@ def main(argv: list[str] | None = None) -> None:
 
     server = create_frontend_server(host=args.host, port=args.port)
     actual_port = server.server_address[1]
-    print(f"QuickBasket Frontend running at http://{args.host}:{actual_port}")
-    print("Backend API expected at http://127.0.0.1:8000")
+    print(f"QuickBasket Frontend running at http://{args.host}:{actual_port}", flush=True)
+    print("Backend API expected at http://127.0.0.1:8000", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
