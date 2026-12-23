@@ -16,4 +16,9 @@ logs/
 db/
 qdrant_data/
 
+# Vercel local project link
+.vercel/
+
 .DS_Store
+.vercel
+.env*
