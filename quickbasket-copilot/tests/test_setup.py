@@ -148,3 +148,110 @@ def test_S4_rate_limiter_allows_initial_burst_without_cold_sleep(
     assert limiter.acquire(blocking=False) is True
     assert limiter.acquire(blocking=False) is True
     assert limiter.acquire(blocking=False) is False
+
+
+def test_P1_phase2_data_files_load_25_customers_and_20_help_pages() -> None:
+    """P1: Phase 2 client files exist: 25 customers, 20 help pages, and 3 eval files."""
+    customers = json.loads((DATA_DIR / "customers.json").read_text(encoding="utf-8"))
+    help_pages = sorted((DATA_DIR / "help").glob("*.md"))
+    evals_dir = DATA_DIR.parent / "evals"
+
+    assert len(customers) == 25
+    assert customers[0]["customer_id"] == "C-101"
+    assert len(help_pages) == 20
+    assert len((evals_dir / "help_cases.jsonl").read_text(encoding="utf-8").splitlines()) == 20
+    assert len((evals_dir / "handover_cases.jsonl").read_text(encoding="utf-8").splitlines()) == 10
+    assert len((evals_dir / "attacks_phase2.jsonl").read_text(encoding="utf-8").splitlines()) == 10
+
+
+def test_P3a_get_embeddings_reads_settings_without_task_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P3: get_embeddings() configures gemini-embedding-001 with output_dimensionality and no task_type."""
+    import copilot.config as config
+
+    monkeypatch.setattr(config, "_load_env", lambda: None)
+    captured: dict[str, Any] = {}
+
+    def fake_google_embeddings(**kwargs: Any) -> dict[str, Any]:
+        captured["kwargs"] = kwargs
+        return {"embeddings": kwargs}
+
+    monkeypatch.setattr(config, "GoogleGenerativeAIEmbeddings", fake_google_embeddings)
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-only-fake-key")
+    monkeypatch.setenv("EMBEDDING_MODEL", "gemini-embedding-001")
+    monkeypatch.setenv("EMBEDDING_DIM", "768")
+
+    result = config.get_embeddings()
+
+    assert result["embeddings"]["model"] == "gemini-embedding-001"
+    assert result["embeddings"]["output_dimensionality"] == 768
+    assert result["embeddings"]["google_api_key"] == "test-only-fake-key"
+    assert "task_type" not in captured["kwargs"]
+
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="GOOGLE_API_KEY"):
+        config.get_embeddings()
+
+
+def test_P3b_get_vector_client_uses_pinecone_key_and_fails_clearly_when_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P3: get_vector_client() returns a Pinecone client and raises ValueError when key is missing."""
+    import copilot.config as config
+
+    monkeypatch.setattr(config, "_load_env", lambda: None)
+    captured: dict[str, Any] = {}
+
+    def fake_pinecone(**kwargs: Any) -> dict[str, Any]:
+        captured["kwargs"] = kwargs
+        return {"pinecone": kwargs}
+
+    monkeypatch.setattr(config, "Pinecone", fake_pinecone)
+    monkeypatch.delenv("PINECONE_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="PINECONE_API_KEY"):
+        config.get_vector_client()
+
+    monkeypatch.setenv("PINECONE_API_KEY", "pcsk-fake-unit-test-key")
+    client = config.get_vector_client()
+    assert client["pinecone"]["api_key"] == "pcsk-fake-unit-test-key"
+
+
+def test_P4a_fake_embeddings_and_memory_pinecone_roundtrip_offline() -> None:
+    """P4: ScriptedChatModel, fake_embeddings(), and memory_pinecone() work offline with PineconeVectorStore."""
+    from langchain_core.documents import Document
+    from langchain_pinecone import PineconeVectorStore
+
+    from tests.fakes import FakeChatModel, ScriptedChatModel, fake_embeddings, memory_pinecone
+
+    assert ScriptedChatModel is FakeChatModel
+
+    embeddings = fake_embeddings()
+    vec1 = embeddings.embed_query("How much is delivery?")
+    vec2 = embeddings.embed_query("How much is delivery?")
+    assert len(vec1) == 64
+    assert vec1 == vec2
+
+    client = memory_pinecone()
+    client.create_index(name="quickbasket-help", dimension=64, metric="cosine")
+    assert client.has_index("quickbasket-help") is True
+
+    store = PineconeVectorStore(index=client.Index("quickbasket-help"), embedding=embeddings)
+    store.add_documents(
+        [
+            Document(
+                page_content="Delivery fee is Rs 150 flat across Karachi.",
+                metadata={"file": "03-delivery-times-and-fees.md", "source": "Delivery › Fees"},
+            ),
+            Document(
+                page_content="Fresh items have a 1 day refund window.",
+                metadata={"file": "08-refund-time-limits.md", "source": "Refunds › Fresh"},
+            ),
+        ]
+    )
+
+    hits = store.similarity_search_with_score("Delivery fee is Rs 150 flat across Karachi.", k=2)
+    assert len(hits) == 2
+    top_doc, top_score = hits[0]
+    assert top_doc.metadata["file"] == "03-delivery-times-and-fees.md"
+    assert top_score == pytest.approx(1.0, abs=1e-4)
