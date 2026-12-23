@@ -373,8 +373,8 @@ def _build_tools(store: Store) -> list[Any]:
         Use this when you cannot solve a customer's issue, when cancelling an order, or after a tool error.
         Inputs:
         - summary: Short problem summary (1 to 200 characters).
-        - category: One of order_status, refund, delivery_problem, product_question, complaint, other.
-        - priority: One of low, normal, high, urgent.
+        - category: Exact single value: order_status, refund, delivery_problem, product_question, complaint, or other.
+        - priority: Exact single word: low, normal, high, or urgent (pass only the single keyword).
         - order_id: Optional existing QuickBasket order ID (omit or pass None if no order applies).
         """
         cleaned_order_id = (

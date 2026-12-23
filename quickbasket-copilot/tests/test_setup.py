@@ -121,3 +121,30 @@ def test_S4_get_model_stops_clearly_when_key_or_model_missing(
     monkeypatch.delenv("MODEL", raising=False)
     with pytest.raises(ValueError, match="MODEL"):
         config.get_model()
+
+
+def test_S4_rate_limiter_allows_initial_burst_without_cold_sleep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rate limiter keeps REQUESTS_PER_MINUTE while pre-warming a small burst for tool turns."""
+    import copilot.config as config
+
+    captured: dict[str, Any] = {}
+
+    def fake_init_chat_model(model: str, **kwargs: Any) -> dict[str, Any]:
+        captured["kwargs"] = kwargs
+        return {"model": model}
+
+    monkeypatch.setattr(config, "init_chat_model", fake_init_chat_model)
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-only-fake-key")
+    monkeypatch.setenv("MODEL", "google_genai:gemini-3.1-flash-lite")
+    monkeypatch.setenv("REQUESTS_PER_MINUTE", "6")
+
+    config.get_model()
+
+    limiter = captured["kwargs"]["rate_limiter"]
+    assert limiter.requests_per_second == pytest.approx(0.1)
+    assert limiter.acquire(blocking=False) is True
+    assert limiter.acquire(blocking=False) is True
+    assert limiter.acquire(blocking=False) is True
+    assert limiter.acquire(blocking=False) is False

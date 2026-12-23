@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -66,11 +67,15 @@ def get_model() -> BaseChatModel:
         )
 
     rpm = _parse_requests_per_minute()
+    bucket_size = min(max(1, int(rpm)), 3)
     rate_limiter = InMemoryRateLimiter(
         requests_per_second=rpm / 60.0,
         check_every_n_seconds=0.1,
-        max_bucket_size=1,
+        max_bucket_size=bucket_size,
     )
+    # Pre-warm a 3-call burst so single user turns with tool calls don't sleep 10s per step.
+    rate_limiter.available_tokens = float(bucket_size)
+    rate_limiter.last = time.monotonic()
 
     return init_chat_model(
         model_name,
