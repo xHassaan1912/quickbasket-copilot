@@ -13,7 +13,8 @@ from langchain.messages import AIMessage, HumanMessage
 from langgraph.types import Command
 
 from copilot.agent import build_agent
-from copilot.config import get_model
+from copilot.config import get_embeddings, get_model, get_vector_client, pinecone_settings
+from copilot.knowledge import build_index
 from copilot.logs import log_event, read_last_logs, summarize_logs
 from copilot.store import Store
 from copilot.triage import TicketTriage, triage_message
@@ -338,6 +339,35 @@ def _cmd_chat(log_path: Path) -> int:
     return run_chat_loop(agent=agent, log_path=log_path, model=model)
 
 
+def _cmd_rebuild_index(folder: Path, collection: str | None) -> int:
+    """Handle `copilot.cli rebuild-index` to recreate the Pinecone help center index (K5)."""
+    try:
+        settings = pinecone_settings()
+        index_name = collection or str(settings["index_name"])
+        client = get_vector_client()
+        embeddings = get_embeddings()
+        summary = build_index(
+            client=client,
+            embeddings=embeddings,
+            collection=index_name,
+            folder=folder,
+            cloud=str(settings["cloud"]),
+            region=str(settings["region"]),
+        )
+    except ValueError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:  # noqa: BLE001
+        print(f"Rebuild index failed: {exc}", file=sys.stderr)
+        return 1
+
+    print(
+        f"Rebuilt help index '{index_name}': "
+        f"{summary['pages']} pages, {summary['chunks']} chunks."
+    )
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Create the argument parser for copilot.cli."""
     parser = argparse.ArgumentParser(prog="python -m copilot.cli")
@@ -367,6 +397,22 @@ def _build_parser() -> argparse.ArgumentParser:
 
     triage_parser = subparsers.add_parser("triage", help="Classify one customer message")
     triage_parser.add_argument("message", help="Customer message text to triage")
+
+    rebuild_parser = subparsers.add_parser(
+        "rebuild-index",
+        help="Rebuild the Pinecone help center knowledge base index",
+    )
+    rebuild_parser.add_argument(
+        "--folder",
+        type=Path,
+        default=Path("data/help"),
+        help="Folder containing help center Markdown pages (default: data/help)",
+    )
+    rebuild_parser.add_argument(
+        "--collection",
+        default=None,
+        help="Pinecone index name override (defaults to PINECONE_INDEX)",
+    )
     return parser
 
 
@@ -381,6 +427,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_logs(log_path=args.log_path, last=args.last)
     if args.command == "triage":
         return _cmd_triage(message=args.message)
+    if args.command == "rebuild-index":
+        return _cmd_rebuild_index(folder=args.folder, collection=args.collection)
     return 1
 
 
