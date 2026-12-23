@@ -29,7 +29,12 @@ def _make_client(
 
     store = Store(data_dir=DATA_DIR, today=TODAY)
     log_path = tmp_path / "frontend_copilot.jsonl"
-    app = create_app(model=model, store=store, log_path=log_path)
+    app = create_app(
+        model=model,
+        store=store,
+        log_path=log_path,
+        frontend_origin="http://127.0.0.1:3000",
+    )
     return TestClient(app), store, log_path
 
 
