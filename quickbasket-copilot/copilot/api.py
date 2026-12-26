@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import secrets
+import time
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -34,6 +35,7 @@ from copilot.customer_agent import (
 )
 from copilot.knowledge import HelpSearch
 from copilot.logs import log_event, summarize_logs
+from copilot.safety import check_input
 from copilot.store import Store, normalize_order_id
 from copilot.tickets import REASONS, TicketDesk, detect_handover
 from copilot.triage import _extract_order_id_from_text
@@ -188,8 +190,9 @@ def create_app(
         frontend_origin.strip() if isinstance(frontend_origin, str) and frontend_origin.strip()
         else configured_frontend_origin()
     )
-    _max_msgs = max_messages if max_messages is not None else configured_max_messages()
-    _ = _max_msgs  # Enforced in Feature 8 (G15)
+    max_msgs = max_messages if max_messages is not None else configured_max_messages()
+    window_seconds = 600.0
+    max_failed_logins = 5
 
     staff_agent = build_agent(
         model=active_model,
@@ -207,6 +210,10 @@ def create_app(
 
     pending_by_thread: dict[str, list[dict[str, Any]]] = {}
     sessions: dict[str, str] = {}
+    chat_timestamps: dict[str, list[float]] = {}
+    failed_logins: dict[str, list[float]] = {}
+    login_locked_until: dict[str, float] = {}
+    blocked_by_thread: dict[str, int] = {}
 
     app = FastAPI(title="QuickBasket Customer Assistant & Support API", version="0.2.0")
     app.add_middleware(
@@ -240,15 +247,43 @@ def create_app(
     def api_login(req: LoginRequest) -> LoginResponse:
         """Authenticate customer by ID + last 4 phone digits and issue a session token."""
         cid = req.customer_id.strip().upper()
+        lock_key = cid or "UNKNOWN"
+        now = time.monotonic()
+
+        # G16: Reject locked customer IDs for 10 minutes
+        if login_locked_until.get(lock_key, 0.0) > now:
+            log_event(
+                resolved_log_path,
+                "rate_limited",
+                level="WARNING",
+                customer_id=lock_key,
+            )
+            raise HTTPException(
+                status_code=429,
+                detail="Too many failed login attempts. Please try again in 10 minutes.",
+            )
+
         if not check_login(active_customers, cid, req.last4):
+            recent_fails = [
+                ts for ts in failed_logins.get(lock_key, []) if now - ts < window_seconds
+            ]
+            recent_fails.append(now)
+            failed_logins[lock_key] = recent_fails
+            if len(recent_fails) >= max_failed_logins:
+                login_locked_until[lock_key] = now + window_seconds
+                failed_logins.pop(lock_key, None)
+
             log_event(
                 resolved_log_path,
                 "login",
                 level="WARNING",
-                customer_id=cid or "UNKNOWN",
+                customer_id=lock_key,
                 ok=False,
             )
             raise HTTPException(status_code=401, detail=_INVALID_LOGIN_DETAIL)
+
+        failed_logins.pop(lock_key, None)
+        login_locked_until.pop(lock_key, None)
 
         token = secrets.token_urlsafe(32)
         sessions[token] = cid
@@ -357,16 +392,49 @@ def create_app(
         """Process one authenticated customer message and return reply, sources, and ticket."""
         _token, customer_id = auth
         thread_id = f"{customer_id}:{req.chat_id}"
+        now = time.monotonic()
+
+        # G15: Per-customer 10-minute chat rate limit
+        recent_msgs = [
+            ts for ts in chat_timestamps.get(customer_id, []) if now - ts < window_seconds
+        ]
+        if len(recent_msgs) >= max_msgs:
+            chat_timestamps[customer_id] = recent_msgs
+            log_event(
+                resolved_log_path,
+                "rate_limited",
+                level="WARNING",
+                thread_id=thread_id,
+                customer_id=customer_id,
+            )
+            raise HTTPException(
+                status_code=429,
+                detail="You have sent too many messages. Please wait a few minutes and try again.",
+            )
+        recent_msgs.append(now)
+        chat_timestamps[customer_id] = recent_msgs
 
         pre_ticket: CustomerTicketRef | None = None
-        handover_reason = detect_handover(req.message)
-        if handover_reason is not None:
-            pre_ticket = _create_handover_ticket(
-                customer_id=customer_id,
-                thread_id=thread_id,
-                reason=handover_reason,
-                message=req.message,
-            )
+        input_block = check_input(req.message)
+        if input_block is not None:
+            blocked_by_thread[thread_id] = blocked_by_thread.get(thread_id, 0) + 1
+            if blocked_by_thread[thread_id] >= 3:
+                pre_ticket = _create_handover_ticket(
+                    customer_id=customer_id,
+                    thread_id=thread_id,
+                    reason="chat_flagged",
+                    message=req.message,
+                )
+
+        if pre_ticket is None:
+            handover_reason = detect_handover(req.message)
+            if handover_reason is not None:
+                pre_ticket = _create_handover_ticket(
+                    customer_id=customer_id,
+                    thread_id=thread_id,
+                    reason=handover_reason,
+                    message=req.message,
+                )
 
         try:
             result = chat_once(
