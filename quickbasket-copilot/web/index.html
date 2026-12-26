@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>QuickBasket Customer Assistant</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-badge">QB</span>
+          <div>
+            <strong>QuickBasket</strong>
+            <small>Customer Assistant</small>
+          </div>
+        </div>
+
+        <nav id="session-nav" class="session-nav hidden" aria-label="Customer controls">
+          <span id="customer-label" class="customer-pill"></span>
+          <button id="tab-chat-btn" type="button" class="btn btn-tab active">Chat</button>
+          <button id="tab-tickets-btn" type="button" class="btn btn-tab">My tickets</button>
+          <button id="new-chat-btn" type="button" class="btn btn-ghost">New chat</button>
+          <button id="logout-btn" type="button" class="btn btn-danger">Log out</button>
+        </nav>
+      </header>
+
+      <!-- W1: Login Screen -->
+      <main id="login-view" class="panel login-panel">
+        <h1>Sign in to QuickBasket Support</h1>
+        <p class="muted">
+          Enter your Customer ID (e.g. <code>C-101</code>) and the last 4 digits of your phone number.
+        </p>
+
+        <form id="login-form" class="login-form" autocomplete="off">
+          <label for="customer-id">Customer ID</label>
+          <input
+            id="customer-id"
+            name="customer_id"
+            type="text"
+            placeholder="C-101"
+            required
+          />
+
+          <label for="phone-last4">Last 4 phone digits</label>
+          <input
+            id="phone-last4"
+            name="last4"
+            type="password"
+            inputmode="numeric"
+            maxlength="4"
+            placeholder="4567"
+            required
+          />
+
+          <p id="login-error" class="error-msg hidden" role="alert"></p>
+
+          <button id="login-btn" type="submit" class="btn btn-primary">Log in</button>
+        </form>
+      </main>
+
+      <!-- W2-W4, W6: Chat Screen -->
+      <main id="chat-view" class="panel chat-panel hidden">
+        <div class="chat-toolbar">
+          <span class="muted">Ask about delivery, refunds, or your orders (English, Urdu, Roman Urdu).</span>
+          <button id="talk-human-btn" type="button" class="btn btn-outline">Talk to a person</button>
+        </div>
+
+        <section id="chat-messages" class="chat-messages" aria-live="polite"></section>
+
+        <div id="typing-indicator" class="typing-indicator hidden" aria-live="polite">
+          Assistant is typing…
+        </div>
+
+        <form id="chat-form" class="chat-input-bar" autocomplete="off">
+          <input
+            id="chat-input"
+            type="text"
+            placeholder="Type your message..."
+            aria-label="Message"
+            required
+          />
+          <button id="send-btn" type="submit" class="btn btn-primary">Send</button>
+        </form>
+      </main>
+
+      <!-- W5: My Tickets View -->
+      <main id="tickets-view" class="panel tickets-panel hidden">
+        <div class="tickets-header">
+          <h2>My tickets</h2>
+          <button id="refresh-tickets-btn" type="button" class="btn btn-ghost">Refresh</button>
+        </div>
+        <div id="tickets-list" class="tickets-list"></div>
+      </main>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>
