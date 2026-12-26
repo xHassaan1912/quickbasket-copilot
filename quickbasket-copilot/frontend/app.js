@@ -1,9 +1,12 @@
 (() => {
   const ACTION_TOOLS = new Set(["issue_refund", "create_ticket"]);
+  const IS_LOCAL_FRONTEND =
+    (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost") &&
+    window.location.port === "3000";
   const API_BASE =
     (typeof window.QUICKBASKET_API_URL === "string" &&
       window.QUICKBASKET_API_URL.trim().replace(/\/+$/, "")) ||
-    "http://127.0.0.1:8000";
+    (IS_LOCAL_FRONTEND ? "http://127.0.0.1:8000" : "");
 
   function createThreadId() {
     if (window.crypto && typeof window.crypto.randomUUID === "function") {
