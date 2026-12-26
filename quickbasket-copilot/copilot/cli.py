@@ -13,10 +13,21 @@ from langchain.messages import AIMessage, HumanMessage
 from langgraph.types import Command
 
 from copilot.agent import build_agent
-from copilot.config import get_embeddings, get_model, get_vector_client, pinecone_settings
+from copilot.config import (
+    db_path as configured_db_path,
+    get_embeddings,
+    get_model,
+    get_vector_client,
+    pinecone_settings,
+)
 from copilot.knowledge import build_index
 from copilot.logs import log_event, read_last_logs, summarize_logs
 from copilot.store import Store
+from copilot.tickets import (
+    TicketDesk,
+    approve_refund_ticket,
+    reject_refund_ticket,
+)
 from copilot.triage import TicketTriage, triage_message
 
 DEFAULT_LOG_PATH = Path("logs/copilot.jsonl")
@@ -368,6 +379,144 @@ def _cmd_rebuild_index(folder: Path, collection: str | None) -> int:
     return 0
 
 
+def _format_ticket_details(ticket: dict[str, Any]) -> str:
+    """Format a full T2 ticket record for staff terminal display (T11)."""
+    lines = [
+        f"Ticket {ticket['ticket_id']} ({ticket['status']} | {ticket['priority']})",
+        f"  customer_id  : {ticket['customer_id']}",
+        f"  order_id     : {ticket['order_id'] or '-'}",
+        f"  category     : {ticket['category']}",
+        f"  reason       : {ticket['reason']}",
+        f"  summary      : {ticket['summary']}",
+        f"  created_at   : {ticket['created_at']}",
+        f"  updated_at   : {ticket['updated_at']}",
+        f"  chat_summary : {ticket['chat_summary'] or '-'}",
+        f"  staff_reply  : {ticket['staff_reply'] or '-'}",
+        f"  internal_note: {ticket['internal_note'] or '-'}",
+    ]
+    if ticket.get("sku") or ticket.get("amount") is not None:
+        lines.append(
+            f"  refund       : sku={ticket.get('sku')} amount=Rs {ticket.get('amount')} "
+            f"reason={ticket.get('refund_reason')}"
+        )
+    return "\n".join(lines)
+
+
+def _cmd_staff(args: argparse.Namespace) -> int:
+    """Handle `copilot.cli staff` terminal desk subcommands (T11, T12)."""
+    active_db = str(args.db_path) if args.db_path is not None else configured_db_path()
+    log_path = Path(args.log_path)
+    desk = TicketDesk(db_path=active_db)
+    action = str(args.staff_action)
+
+    if action == "tickets":
+        tickets = desk.open_tickets()
+        if not tickets:
+            print("No open tickets.")
+            return 0
+        for t in tickets:
+            order_part = t["order_id"] or "-"
+            print(
+                f"{t['ticket_id']} | {t['priority']:<6} | {t['status']:<19} | "
+                f"{t['customer_id']} | {order_part:<7} | {t['reason']:<15} | {t['summary']}"
+            )
+        return 0
+
+    if action == "ticket":
+        ticket = desk.get(args.ticket_id)
+        if ticket is None:
+            print(f"Ticket '{args.ticket_id}' not found.", file=sys.stderr)
+            return 1
+        print(_format_ticket_details(ticket))
+        return 0
+
+    if action == "reply":
+        before = desk.get(args.ticket_id)
+        res = desk.reply(args.ticket_id, args.text)
+        if not res.get("ok"):
+            print(f"Error: {res.get('error')}", file=sys.stderr)
+            return 1
+        log_event(
+            log_path,
+            "ticket_updated",
+            level="INFO",
+            customer_id=before["customer_id"] if before else None,
+            ticket_id=args.ticket_id.strip().upper(),
+            status="waiting_on_customer",
+        )
+        print(f"Replied to {args.ticket_id.strip().upper()} (status: waiting_on_customer).")
+        return 0
+
+    if action == "status":
+        before = desk.get(args.ticket_id)
+        res = desk.set_status(args.ticket_id, args.status)
+        if not res.get("ok"):
+            print(f"Error: {res.get('error')}", file=sys.stderr)
+            return 1
+        new_status = args.status.strip().lower()
+        log_event(
+            log_path,
+            "ticket_updated",
+            level="INFO",
+            customer_id=before["customer_id"] if before else None,
+            ticket_id=args.ticket_id.strip().upper(),
+            status=new_status,
+        )
+        print(f"Updated {args.ticket_id.strip().upper()} to status '{new_status}'.")
+        return 0
+
+    if action == "approve":
+        before = desk.get(args.ticket_id)
+        store = Store(db_path=active_db)
+        res = approve_refund_ticket(desk, store, args.ticket_id)
+        if not res.get("ok"):
+            print(f"Refund approval refused: {res.get('error')}", file=sys.stderr)
+            return 1
+        cid = before["customer_id"] if before else None
+        tid = args.ticket_id.strip().upper()
+        log_event(
+            log_path,
+            "refund_paid",
+            level="INFO",
+            customer_id=cid,
+            refund_id=res["refund_id"],
+            amount=res["amount"],
+        )
+        log_event(
+            log_path,
+            "ticket_updated",
+            level="INFO",
+            customer_id=cid,
+            ticket_id=tid,
+            status="resolved",
+        )
+        print(
+            f"Approved refund ticket {tid}: paid Rs {res['amount']} "
+            f"(Refund ID: {res['refund_id']})."
+        )
+        return 0
+
+    if action == "reject":
+        before = desk.get(args.ticket_id)
+        res = reject_refund_ticket(desk, args.ticket_id, args.reason)
+        if not res.get("ok"):
+            print(f"Error: {res.get('error')}", file=sys.stderr)
+            return 1
+        tid = args.ticket_id.strip().upper()
+        log_event(
+            log_path,
+            "ticket_updated",
+            level="INFO",
+            customer_id=before["customer_id"] if before else None,
+            ticket_id=tid,
+            status="resolved",
+        )
+        print(f"Rejected refund ticket {tid} (status: resolved).")
+        return 0
+
+    return 1
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Create the argument parser for copilot.cli."""
     parser = argparse.ArgumentParser(prog="python -m copilot.cli")
@@ -413,6 +562,40 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Pinecone index name override (defaults to PINECONE_INDEX)",
     )
+
+    staff_parser = subparsers.add_parser("staff", help="Staff terminal ticket desk (T11)")
+    staff_parser.add_argument(
+        "--db-path",
+        type=Path,
+        default=None,
+        help="Optional SQLite DB path override (defaults to DB_PATH)",
+    )
+    staff_parser.add_argument(
+        "--log-path",
+        type=Path,
+        default=DEFAULT_LOG_PATH,
+        help="Path to the JSONL log file (default: logs/copilot.jsonl)",
+    )
+    staff_sub = staff_parser.add_subparsers(dest="staff_action", required=True)
+    staff_sub.add_parser("tickets", help="List open tickets (urgent first, oldest first)")
+
+    staff_one = staff_sub.add_parser("ticket", help="Show full details for one ticket")
+    staff_one.add_argument("ticket_id", help="Ticket ID (for example T-0001)")
+
+    staff_reply = staff_sub.add_parser("reply", help="Reply to a ticket (sets waiting_on_customer)")
+    staff_reply.add_argument("ticket_id", help="Ticket ID (for example T-0001)")
+    staff_reply.add_argument("text", help="Reply message to customer")
+
+    staff_status = staff_sub.add_parser("status", help="Change ticket status (T3)")
+    staff_status.add_argument("ticket_id", help="Ticket ID (for example T-0001)")
+    staff_status.add_argument("status", help="New status")
+
+    staff_approve = staff_sub.add_parser("approve", help="Approve a refund ticket")
+    staff_approve.add_argument("ticket_id", help="Refund ticket ID (for example T-0001)")
+
+    staff_reject = staff_sub.add_parser("reject", help="Reject a refund ticket with reason")
+    staff_reject.add_argument("ticket_id", help="Refund ticket ID (for example T-0001)")
+    staff_reject.add_argument("reason", help="Reason for rejecting the refund")
     return parser
 
 
@@ -429,6 +612,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_triage(message=args.message)
     if args.command == "rebuild-index":
         return _cmd_rebuild_index(folder=args.folder, collection=args.collection)
+    if args.command == "staff":
+        return _cmd_staff(args)
     return 1
 
 
