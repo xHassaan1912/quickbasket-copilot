@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, field_validator
 from copilot.agent import build_agent
 from copilot.cli import _extract_action_requests, _extract_reply_text
 from copilot.config import (
+    db_path as configured_db_path,
     frontend_origin as configured_frontend_origin,
     get_embeddings,
     get_model,
@@ -29,10 +30,13 @@ from copilot.customer_agent import (
     chat_once,
     check_login,
     load_customers,
+    safe_triage,
 )
 from copilot.knowledge import HelpSearch
 from copilot.logs import log_event, summarize_logs
-from copilot.store import Store
+from copilot.store import Store, normalize_order_id
+from copilot.tickets import REASONS, TicketDesk, detect_handover
+from copilot.triage import _extract_order_id_from_text
 
 DEFAULT_LOG_PATH = Path("logs/copilot.jsonl")
 _INVALID_LOGIN_DETAIL = "Wrong customer ID or digits."
@@ -167,7 +171,16 @@ def create_app(
     """Create an isolated FastAPI application for Phase 2 Customer Assistant & Phase 1 Staff API."""
     is_live_factory = model is None
     active_model = model if model is not None else get_model()
-    active_store = store if store is not None else Store()
+    active_store = (
+        store
+        if store is not None
+        else (Store(db_path=configured_db_path()) if is_live_factory else Store())
+    )
+    active_desk = (
+        desk
+        if desk is not None
+        else (TicketDesk(db_path=configured_db_path()) if is_live_factory else TicketDesk(":memory:"))
+    )
     active_customers = customers if customers is not None else load_customers()
     active_search = search if search is not None else (_default_help_search() if is_live_factory else None)
     resolved_log_path = Path(log_path)
@@ -186,7 +199,7 @@ def create_app(
     customer_agent = build_customer_agent(
         model=active_model,
         store=active_store,
-        desk=desk,
+        desk=active_desk,
         search=active_search,
         customers=active_customers,
         log_path=resolved_log_path,
@@ -258,6 +271,84 @@ def create_app(
         sessions.pop(token, None)
         return {"ok": True}
 
+    def _format_t9_reply(reply_text: str, ticket_ref: CustomerTicketRef | None) -> str:
+        """Append ticket number, status, and 24-hour response note when a ticket exists (T9)."""
+        if ticket_ref is None:
+            return reply_text
+        suffix = (
+            f"Ticket {ticket_ref.ticket_id} (status: {ticket_ref.status}). "
+            "Our team replies within 24 hours."
+        )
+        cleaned = reply_text.strip()
+        if cleaned.endswith("Our team replies within 24 hours.") and ticket_ref.ticket_id in cleaned:
+            return cleaned
+        return f"{cleaned}\n\n{suffix}" if cleaned else suffix
+
+    def _create_handover_ticket(
+        customer_id: str,
+        thread_id: str,
+        reason: str,
+        message: str,
+    ) -> CustomerTicketRef | None:
+        """Triage and record a handover ticket on active_desk, logging ticket_created + escalated."""
+        triage = safe_triage(message, active_model)
+        owned_orders = {
+            str(oid).strip().upper()
+            for oid in active_customers.get(customer_id, {}).get("order_ids", [])
+        }
+        candidate_order = (
+            triage.order_id if triage is not None and triage.order_id else _extract_order_id_from_text(message)
+        )
+        scoped_order: str | None = None
+        if candidate_order:
+            norm = normalize_order_id(candidate_order)
+            if norm is not None and norm in owned_orders:
+                scoped_order = norm
+
+        raw_summary = (
+            triage.summary.strip()
+            if triage is not None and triage.summary.strip()
+            else " ".join(message.split())
+        )
+        summary = (raw_summary or f"Customer handover ({reason})")[:200]
+        category = triage.category if triage is not None else "other"
+        priority = triage.priority if triage is not None else REASONS.get(reason, "normal")
+
+        created = active_desk.create(
+            customer_id=customer_id,
+            reason=reason,
+            summary=summary,
+            category=category,
+            priority=priority,
+            order_id=scoped_order,
+            chat_summary=message,
+        )
+        if not created.get("ok"):
+            return None
+
+        ticket_id = str(created["ticket_id"])
+        status = str(created.get("status", "open"))
+        log_event(
+            resolved_log_path,
+            "ticket_created",
+            level="INFO",
+            thread_id=thread_id,
+            customer_id=customer_id,
+            ticket_id=ticket_id,
+            reason=reason,
+            priority=str(created.get("priority", priority)),
+        )
+        log_event(
+            resolved_log_path,
+            "escalated",
+            level="INFO",
+            thread_id=thread_id,
+            customer_id=customer_id,
+            reason=reason,
+            ticket_id=ticket_id,
+        )
+        return CustomerTicketRef(ticket_id=ticket_id, status=status)
+
     @app.post("/api/chat", response_model=CustomerChatResponse)
     def api_chat(
         req: CustomerChatRequest,
@@ -265,6 +356,18 @@ def create_app(
     ) -> CustomerChatResponse:
         """Process one authenticated customer message and return reply, sources, and ticket."""
         _token, customer_id = auth
+        thread_id = f"{customer_id}:{req.chat_id}"
+
+        pre_ticket: CustomerTicketRef | None = None
+        handover_reason = detect_handover(req.message)
+        if handover_reason is not None:
+            pre_ticket = _create_handover_ticket(
+                customer_id=customer_id,
+                thread_id=thread_id,
+                reason=handover_reason,
+                message=req.message,
+            )
+
         try:
             result = chat_once(
                 agent=customer_agent,
@@ -277,23 +380,30 @@ def create_app(
                 resolved_log_path,
                 "error",
                 level="ERROR",
-                thread_id=f"{customer_id}:{req.chat_id}",
+                thread_id=thread_id,
                 customer_id=customer_id,
                 where="api:/api/chat",
                 error=str(exc),
             )
+            error_ticket = pre_ticket or _create_handover_ticket(
+                customer_id=customer_id,
+                thread_id=thread_id,
+                reason="tool_error",
+                message=req.message,
+            )
+            apology = (
+                "Sorry, I ran into a temporary problem while handling your request. "
+                "Please try again or ask to speak with our support team."
+            )
             return CustomerChatResponse(
                 chat_id=req.chat_id,
-                reply=(
-                    "Sorry, I ran into a temporary problem while handling your request. "
-                    "Please try again or ask to speak with our support team."
-                ),
+                reply=_format_t9_reply(apology, error_ticket),
                 sources=[],
-                ticket=None,
+                ticket=error_ticket,
             )
 
         raw_ticket = result.get("ticket")
-        ticket_ref = (
+        tool_ticket = (
             CustomerTicketRef(
                 ticket_id=str(raw_ticket["ticket_id"]),
                 status=str(raw_ticket["status"]),
@@ -301,11 +411,13 @@ def create_app(
             if isinstance(raw_ticket, dict) and raw_ticket.get("ticket_id")
             else None
         )
+        final_ticket = tool_ticket or pre_ticket
+        final_reply = _format_t9_reply(str(result.get("reply", "")), final_ticket)
         return CustomerChatResponse(
             chat_id=req.chat_id,
-            reply=str(result.get("reply", "")),
+            reply=final_reply,
             sources=list(result.get("sources", [])),
-            ticket=ticket_ref,
+            ticket=final_ticket,
         )
 
     @app.get("/api/tickets")
@@ -314,7 +426,7 @@ def create_app(
     ) -> dict[str, list[dict[str, Any]]]:
         """Return only the authenticated customer's own tickets."""
         _token, customer_id = auth
-        tickets = desk.for_customer(customer_id) if desk is not None else []
+        tickets = active_desk.for_customer(customer_id)
         return {"tickets": tickets}
 
     # --- Phase 1 Staff Copilot Endpoints (preserved for backward compatibility) ---

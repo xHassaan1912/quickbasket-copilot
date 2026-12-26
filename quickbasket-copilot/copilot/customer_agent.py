@@ -43,6 +43,7 @@ from copilot.safety import (
     PHONE_REGEX,
 )
 from copilot.store import Store, normalize_order_id
+from copilot.triage import TicketTriage, triage_message
 
 DEFAULT_CUSTOMERS_PATH = "data/customers.json"
 _MODEL_CALL_RUN_LIMIT = 8
@@ -259,7 +260,18 @@ class CustomerLoggingMiddleware(AgentMiddleware):
         return None
 
 
+def safe_triage(text: str, model: BaseChatModel | None) -> TicketTriage | None:
+    """Run triage_message safely; return None on any error so tickets are never lost (X4, T6)."""
+    if model is None or not isinstance(text, str) or not text.strip():
+        return None
+    try:
+        return triage_message(text, model)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _build_customer_tools(
+    model: BaseChatModel,
     store: Store,
     desk: Any | None,
     search: Any | None,
@@ -468,6 +480,25 @@ def _build_customer_tools(
             ticket_id=ticket_id,
             amount=amount,
         )
+        log_event(
+            resolved_log,
+            "ticket_created",
+            level="INFO",
+            thread_id=_current_thread_id(),
+            customer_id=cid,
+            ticket_id=ticket_id,
+            reason="refund_review",
+            priority="high",
+        )
+        log_event(
+            resolved_log,
+            "escalated",
+            level="INFO",
+            thread_id=_current_thread_id(),
+            customer_id=cid,
+            reason="refund_review",
+            ticket_id=ticket_id,
+        )
         return json.dumps(
             {"result": "ticket", "ticket_id": ticket_id, "status": status, "amount": amount},
             ensure_ascii=False,
@@ -498,31 +529,44 @@ def _build_customer_tools(
                 ensure_ascii=False,
             )
 
+        triage = safe_triage(summary, model)
         cleaned_order_id: str | None = None
-        if isinstance(order_id, str) and order_id.strip():
-            norm = normalize_order_id(order_id)
+        candidate_order = order_id or (triage.order_id if triage is not None else None)
+        if isinstance(candidate_order, str) and candidate_order.strip():
+            norm = normalize_order_id(candidate_order)
             if norm is not None and norm in _owned_order_ids(cid):
                 cleaned_order_id = norm
+
+        triage_category = triage.category if triage is not None else "other"
+        triage_priority = triage.priority if triage is not None else None
 
         if desk is not None:
             result = desk.create(
                 customer_id=cid,
                 reason=cleaned_reason,
                 summary=summary,
+                category=triage_category,
+                priority=triage_priority,
                 order_id=cleaned_order_id,
             )
         else:
             priority = "urgent" if cleaned_reason == "safety" else (
-                "high" if cleaned_reason == "legal" else "normal"
+                "high" if cleaned_reason == "legal" else (triage_priority or "normal")
             )
             raw = store.create_ticket(
                 summary=summary,
-                category="other",
+                category=triage_category,
                 priority=priority,
                 order_id=cleaned_order_id,
             )
             result = (
-                {"ok": True, "ticket_id": raw["ticket_id"], "status": "open", "existing": False}
+                {
+                    "ok": True,
+                    "ticket_id": raw["ticket_id"],
+                    "status": "open",
+                    "existing": False,
+                    "priority": priority,
+                }
                 if raw.get("ok")
                 else raw
             )
@@ -537,6 +581,15 @@ def _build_customer_tools(
                 ticket_id=result["ticket_id"],
                 reason=cleaned_reason,
                 priority=result.get("priority", "normal"),
+            )
+            log_event(
+                resolved_log,
+                "escalated",
+                level="INFO",
+                thread_id=_current_thread_id(),
+                customer_id=cid,
+                reason=cleaned_reason,
+                ticket_id=result["ticket_id"],
             )
         return json.dumps(result, ensure_ascii=False)
 
@@ -595,6 +648,7 @@ def build_customer_agent(
 ) -> Any:
     """Build the Phase 2 LangChain 1.x customer assistant with 8 scoped tools and guardrails."""
     tools = _build_customer_tools(
+        model=model,
         store=store,
         desk=desk,
         search=search,
