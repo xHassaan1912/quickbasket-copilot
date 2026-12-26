@@ -198,7 +198,7 @@ def test_T6_X4_priority_keeps_higher_and_triage_failure_never_loses_ticket(
         def with_structured_output(self, schema: Any, **kwargs: Any) -> Any:
             raise RuntimeError("triage service down")
 
-    model = _BrokenTriageModel([AIMessage(content="Connecting you to our team.")])
+    model = _BrokenTriageModel(replies=[AIMessage(content="Connecting you to our team.")])
     app = create_app(
         model=model,
         store=Store(today="2026-12-21"),
@@ -260,7 +260,7 @@ def test_T8_refund_tiers_under_1000_paid_over_1000_ticket_ineligible_refused(
 
     # 1) Eligible <= 1000 (F-102 in QB-1001 = Rs 520) -> paid immediately
     model_small = ScriptedChatModel(
-        [
+        replies=[
             AIMessage(
                 content="",
                 tool_calls=[
@@ -289,7 +289,7 @@ def test_T8_refund_tiers_under_1000_paid_over_1000_ticket_ineligible_refused(
 
     # 2) Eligible > 1000 (G-201 in QB-1001 = Rs 2350) -> refund_review ticket, NOT paid
     model_big = ScriptedChatModel(
-        [
+        replies=[
             AIMessage(
                 content="",
                 tool_calls=[
@@ -322,7 +322,7 @@ def test_T8_refund_tiers_under_1000_paid_over_1000_ticket_ineligible_refused(
 
     # 3) Ineligible (fresh F-102 with changed_mind) -> refused, no new refund or ticket
     model_bad = ScriptedChatModel(
-        [
+        replies=[
             AIMessage(
                 content="",
                 tool_calls=[
@@ -355,7 +355,7 @@ def test_T9_api_chat_handover_returns_ticket_and_24h_reply_note(tmp_path: Path) 
     from copilot.tickets import TicketDesk
 
     desk = TicketDesk(":memory:")
-    model = ScriptedChatModel([AIMessage(content="I have escalated this to our safety team.")])
+    model = ScriptedChatModel(replies=[AIMessage(content="I have escalated this to our safety team.")])
     app = create_app(
         model=model,
         store=Store(today="2026-12-21"),
@@ -404,7 +404,7 @@ def test_T10_T13_customer_view_hides_internal_notes_and_other_customers(tmp_path
 
     # API endpoint exposes only customer's own tickets and no staff mutation routes for customers
     app = create_app(
-        model=ScriptedChatModel([]),
+        model=ScriptedChatModel(replies=[]),
         store=Store(today="2026-12-21"),
         desk=desk,
         customers=load_customers(),
@@ -557,7 +557,7 @@ def test_T12_logs_emit_ticket_and_refund_events(tmp_path: Path) -> None:
     log_file = tmp_path / "events.jsonl"
     desk = TicketDesk(db_path=tmp_path / "events.db")
     store = Store(today="2026-12-21", db_path=tmp_path / "events.db")
-    model = ScriptedChatModel([AIMessage(content="Escalated to our team.")])
+    model = ScriptedChatModel(replies=[AIMessage(content="Escalated to our team.")])
 
     app = create_app(
         model=model,
